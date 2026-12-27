@@ -2425,7 +2425,7 @@ class MainActivity: Activity() {
         episodes=addButton(options,"选集") { showEpisodePanel(episodes) }
         lateinit var more: TextView
         more=addButton(options,"播放设置") {
-            tvTools.choose("播放设置",listOf("倍速 ${PlaybackSpeed.label(library.playbackSpeed)}","清晰度 ${library.maxQuality}P","画面 ${library.frameMode.label}","弹幕 ${if(library.danmaku) "开" else "关"}","弹幕设置","定时 ${sleepTimer.label()}","从头播放","重置设备能力记录"),more,{ choice ->
+            tvTools.choose("播放设置",listOf("倍速 ${PlaybackSpeed.label(library.playbackSpeed)}","清晰度 ${library.maxQuality}P","画面 ${library.frameMode.label}","弹幕 ${if(library.danmaku) "开" else "关"}","弹幕设置","定时 ${sleepTimer.label()}","从头播放","重置设备能力记录","播放诊断"),more,{ choice ->
                 main.post {
                     if(screen=="player" && more.isAttachedToWindow) when(choice) {
                         0 -> showSpeedPicker(more)
@@ -2442,6 +2442,17 @@ class MainActivity: Activity() {
                             CodecCapabilities.resetLearned()
                             android.util.Log.i("HongguoTV","Decoder capability lessons reset ($count entries)")
                             playbackText.text=if(count>0) "已清除 $count 条设备能力记录，重新按解码器实际能力选流" else "暂无设备能力记录"
+                        }
+                        8 -> {
+                            val fmt=player?.videoFormat
+                            val diag=listOf(
+                                "v${BuildConfig.VERSION_NAME} · ${android.os.Build.MODEL} / Android ${android.os.Build.VERSION.RELEASE}",
+                                "清晰度 $quality（上限 ${library.maxQuality}P）· 缓冲 ${player?.bufferedPercentage ?: -1}%",
+                                "片源轨道 ${currentTrack?.codecTag ?: "-"}/${currentTrack?.width ?: 0}x${currentTrack?.height ?: 0} · 等级改写 ${video?.levelPatched==true}",
+                                "实际解码 ${fmt?.codecs ?: "未就绪"} · ${fmt?.sampleMimeType ?: "-"} ${fmt?.width ?: 0}x${fmt?.height ?: 0}",
+                                "能力失败记录 ${CodecCapabilities.learnedCount()} 条",
+                            ).joinToString("\n")
+                            tvTools.info("播放诊断",diag,more)
                         }
                     }
                 }
