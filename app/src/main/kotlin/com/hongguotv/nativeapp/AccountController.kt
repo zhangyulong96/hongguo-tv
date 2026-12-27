@@ -156,6 +156,9 @@ class AccountController(
             .callTimeout(30, TimeUnit.SECONDS)
             .build()
     private val store = AccountStore(activity)
+    private val statePrefs = activity.getSharedPreferences("reservation_state", Activity.MODE_PRIVATE)
+    private var knownOnlineIds: Set<String>? = statePrefs.getStringSet("online_ids", null)?.toSet()
+    @Volatile private var newlyOnlineCount = 0
     @Volatile private var generation = 0
     @Volatile private var closed = false
     private var accountRestored = false
@@ -397,6 +400,13 @@ class AccountController(
                                         )
                                     },
                                 ))
+                    if (online) {
+                        val ids = reservationState(true).rows.map { row -> row.series.id }.toSet()
+                        val previous = knownOnlineIds
+                        knownOnlineIds = ids
+                        statePrefs.edit().putStringSet("online_ids", ids).apply()
+                        if (previous != null) newlyOnlineCount += (ids - previous).size
+                    }
                     changed()
                 }
             }
@@ -1265,6 +1275,12 @@ class AccountController(
     internal fun reservationsSummary(): String =
         if (!signedIn) "登录红果账号后，这里会显示手机端的预约"
         else "已上线 ${reservationsOnlineSeries().size} 部 · 未上线 ${reservationsUpcomingSeries().size} 部 · ${reservationState(false).message}"
+    /** 预约从「待上线」转为「已上线」的数量；首次读取只建基线不打扰用户。 */
+    internal fun consumeNewlyOnlineCount(): Int {
+        val count = newlyOnlineCount
+        newlyOnlineCount = 0
+        return count
+    }
 
     /** Publish-time text for a reservation series id (placeholder ids included). */
     internal fun reservationPublishText(seriesId: String): String =

@@ -322,7 +322,7 @@ class MainActivity: Activity() {
         }
         // Two-way sync: cloud-side changes (phone watch/favorite) must re-render the
         // local shelves; TV-side favorite toggles mirror to the account immediately.
-        cloudAccount.onHistoryChanged={ refreshLibraryCards("",false) }
+        cloudAccount.onHistoryChanged={ refreshLibraryCards("",false); notifyNewlyOnline() }
         updater=AppUpdater(this) { foreground && library.isLoaded && screen=="catalog" && !tvTools.showing && !cloudAccount.showing }
         updater.extraAction="交流反馈 · 加作者微信" to { showWechatDialog(null) }
         connectivity=getSystemService(ConnectivityManager::class.java)
@@ -526,6 +526,12 @@ class MainActivity: Activity() {
     /** Reservation tab (8) status line: both category counts plus sync state.
      *  Re-rendered in place when a refresh lands. */
     private fun reservationStatusLine(): String = cloudAccount.reservationsSummary()
+    /** 预约剧上线后进入「我的预约」时提示一次，不影响正在播放或浏览其他页。 */
+    private fun notifyNewlyOnline() {
+        if(tab!=8 || screen!="catalog") return
+        val count=cloudAccount.consumeNewlyOnlineCount()
+        if(count>0) android.widget.Toast.makeText(this,"有 $count 部预约已上线，可在「已上线」分区观看",android.widget.Toast.LENGTH_LONG).show()
+    }
     private fun localItems(): List<Series> = when(collection) {
         "later" -> library.later()
         "updates" -> library.favorites().filter { (library.favoriteUpdate(it.id)?.added ?: 0)>0 }
@@ -533,6 +539,7 @@ class MainActivity: Activity() {
         else -> if(tab==6) library.favorites() else if(tab==8) cloudAccount.reservationsAllSeries() else library.history().map { it.series }
     }
     private fun showCatalog(load: Boolean=false,focusNav: Boolean=false,focusType: Boolean=false) {
+        notifyNewlyOnline()
         initialCatalogPending=false; restoreStoppedPage=false; pendingDetail=null
         var fetch=load
         // Session cache (10 min TTL): a fresh cached list renders directly without
