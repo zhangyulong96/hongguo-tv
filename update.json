@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10077,
-  "versionName": "1.0.77",
+  "versionCode": 10078,
+  "versionName": "1.0.78",
   "minSdk": 24,
-  "tag": "kotlin-v1.0.77",
-  "sourceCommit": "9693c3bc8b3dd72576f1c6c7ede6d104c129bc86",
+  "tag": "kotlin-v1.0.78",
+  "sourceCommit": "cf003d1e54462ec7c7b1a9978e588206434f8033",
   "apk": {
-    "name": "hongguotv-kotlin-1.0.77-android7.apk",
-    "size": 3099259,
-    "sha256": "eca507e7bf56a713a170b75f3eb85d5606b710f5d4236ebe55b7fea95fbb8e35"
+    "name": "hongguotv-kotlin-1.0.78-android7.apk",
+    "size": 3101487,
+    "sha256": "97dde27d5c312f7e527b30005b691f7aed8a5b2bc8e9e0d82bb9013fb17b3a0a"
   },
-  "notes": "自有发布通道：修复短剧取流与播放，电视检查更新只读取本仓库 release 分支。"
+  "notes": "自有发布通道：1.0.77 已修复 HEVC 虚标 L6.2 导致的短剧黑屏；本版预约页拆分已上线/未上线两区，播放首帧超时自动提示电视解码资源占用与重启建议。"
 }
