@@ -1245,17 +1245,26 @@ class AccountController(
     /** Strip status line: loading / error / empty — the rail itself only renders rows. */
     internal fun reservationsUpcomingStatus(): String = reservationState(false).message
 
-    /**
-     * Both reservation categories as catalog rows for the reservation tab (tab 8):
-     * online first (playable now), then upcoming. Placeholder rows (reservation:xxx,
-     * no playable series id yet) are KEPT — they still carry title/cover/publish text;
-     * the grid renders them like any card and the click handler shows their info
-     * instead of opening a detail page (the detail API cannot resolve them).
-     */
+    /** Already published reservations (playable now) for the reservation tab. */
+    internal fun reservationsOnlineSeries(): List<Series> =
+        if (!signedIn) emptyList() else reservationState(true).rows.map { it.series }
+
+    /** Not-yet-published reservations for the reservation tab. Placeholder rows
+     *  (reservation:xxx, no playable series id yet) are KEPT — they still carry
+     *  title/cover/publish text and the click handler shows their info. */
+    internal fun reservationsUpcomingSeries(): List<Series> =
+        if (!signedIn) emptyList() else reservationState(false).rows.map { it.series }
+
+    /** Both categories in order (online first, then upcoming) for the catalog state. */
     internal fun reservationsAllSeries(): List<Series> =
         if (!signedIn) emptyList()
-        else (reservationState(true).rows.map { it.series } + reservationState(false).rows.map { it.series })
+        else (reservationsOnlineSeries() + reservationsUpcomingSeries())
             .distinctBy { it.id }
+
+    /** Status line for the reservation tab: both categories at a glance. */
+    internal fun reservationsSummary(): String =
+        if (!signedIn) "登录红果账号后，这里会显示手机端的预约"
+        else "已上线 ${reservationsOnlineSeries().size} 部 · 未上线 ${reservationsUpcomingSeries().size} 部 · ${reservationState(false).message}"
 
     /** Publish-time text for a reservation series id (placeholder ids included). */
     internal fun reservationPublishText(seriesId: String): String =

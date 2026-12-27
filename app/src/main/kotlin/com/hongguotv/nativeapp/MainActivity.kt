@@ -523,11 +523,9 @@ class MainActivity: Activity() {
         collection=kind; page=1; catalogFocus=""; showCatalog()
     }
     private fun localCatalog()=tab==6 || tab==7 || tab==8 || collection!=null
-    /** Reservation tab (8) status line: sign-in hint + the upcoming category's state
-     *  (loading / loaded count / error). Re-rendered in place when a refresh lands. */
-    private fun reservationStatusLine(): String =
-        if(!cloudAccount.signedIn) "登录红果账号后，这里会显示手机端的预约"
-        else "同步手机红果 App 的待上线预约 · ${cloudAccount.reservationsUpcomingStatus()}"
+    /** Reservation tab (8) status line: both category counts plus sync state.
+     *  Re-rendered in place when a refresh lands. */
+    private fun reservationStatusLine(): String = cloudAccount.reservationsSummary()
     private fun localItems(): List<Series> = when(collection) {
         "later" -> library.later()
         "updates" -> library.favorites().filter { (library.favoriteUpdate(it.id)?.added ?: 0)>0 }
@@ -876,6 +874,10 @@ class MainActivity: Activity() {
             heading.addView(text(when(collection) { "later" -> "稍后看"; "updates" -> "收藏有更新"; else -> "接着看" },22f))
             body.addView(heading)
         }
+        if(tab==8 && collection==null) {
+            reservationGrid(body,focusNav,focusType,loading)
+            return
+        }
         // Infinite grids append pages in place, so their scroll key ignores the page number.
         catalogPageKey=if(tab==1 || tab==2 || tab==3 || tab==5 || localCatalog()) "$tab:${collection.orEmpty()}:$themeSlug:$query" else "$tab:${collection.orEmpty()}:$page:$query"
         val preview=SeriesPreview(this); selectionPreview=preview; body.addView(preview)
@@ -959,6 +961,82 @@ class MainActivity: Activity() {
             focusNav -> nav[tab].requestFocus()
             (tab==1 || tab==2 || tab==3) && catalogFocus.isBlank() -> nav[tab].requestFocus()
             else -> cards[displayed.indexOfFirst { it.id==catalogFocus }.coerceAtLeast(0)].requestFocus()
+        }
+        val savedScroll=scrollPositions[catalogPageKey]
+        scroll.post {
+            if(catalogScroll!==scroll) return@post
+            cards.forEach { view ->
+                val card=view as LinearLayout
+                val image=card.getChildAt(0)
+                val textHeight=card.paddingTop+card.paddingBottom+(1 until card.childCount).sumOf { card.getChildAt(it).measuredHeight }
+                val target=minOf(((width-dp(8))/TvStyle.POSTER_ASPECT).toInt(),(scroll.height-textHeight-dp(4)).coerceAtLeast(dp(48)))
+                if(image.layoutParams.height!=target) image.layoutParams=image.layoutParams.apply { height=target }
+            }
+            scroll.post settle@{
+                if(catalogScroll!==scroll) return@settle
+                savedScroll?.let { scroll.scrollTo(0,it) }
+                (cards.firstOrNull { it.hasFocus() }?.parent as? View)?.let { line ->
+                    val y=when {
+                        line.top<scroll.scrollY -> line.top
+                        line.bottom>scroll.scrollY+scroll.height -> if(line.height>=scroll.height) line.top else line.bottom-scroll.height
+                        else -> scroll.scrollY
+                    }
+                    scroll.scrollTo(0,y.coerceAtLeast(0))
+                }
+                restoringScroll=false
+            }
+        }
+    }
+    /** 我的预约：已上线（可播放）与未上线（待上线）分区展示，各自独立成行与焦点导航。 */
+    private fun reservationGrid(body: LinearLayout,focusNav: Boolean,focusType: Boolean,loading: Boolean) {
+        catalogPageKey="8::$themeSlug:$query"
+        val preview=SeriesPreview(this); selectionPreview=preview; body.addView(preview)
+        preview.collapsible=true; if(catalogFocus.isBlank()) preview.blank()
+        val scroll=ScrollView(this).apply { isFillViewport=false; isVerticalScrollBarEnabled=false; clipToPadding=false }; catalogScroll=scroll
+        val list=column(); scroll.addView(list); body.addView(scroll,lp(-1,0).apply { weight=1f })
+        var restoringScroll=true
+        val cards=mutableListOf<View>(); val flatIndex=mutableMapOf<View,Int>(); val rows=mutableListOf<List<View>>()
+        val count=6; val gap=dp(14); val width=((resources.displayMetrics.widthPixels*.9f-gap*(count-1))/count).toInt()
+        gridList=list; gridScroll=scroll; gridCards=cards; gridFlatIndex=flatIndex
+        gridCount=count; gridWidth=width; gridLoadingRow=null
+        val sections=listOf(
+            "已上线 · 可播放" to cloudAccount.reservationsOnlineSeries(),
+            "未上线 · 待上线" to cloudAccount.reservationsUpcomingSeries()
+        )
+        sections.forEachIndexed { sectionIndex,(label,items) ->
+            list.addView(row().apply {
+                setPadding(0,dp(14),0,dp(8))
+                addView(text("$label  (${items.size})",20f,if(sectionIndex==0) accent else bg).apply { setTypeface(null,Typeface.BOLD) })
+            })
+            if(items.isEmpty()) {
+                message(list,if(loading) "正在读取预约…" else if(!cloudAccount.signedIn) "登录红果账号后，这里会显示手机端的预约"
+                else if(sectionIndex==0) "暂无已上线的预约，手机端预约的剧上线后会出现在这里"
+                else "暂无未上线的预约")
+            } else items.chunked(count).forEach { rowItems ->
+                val before=cards.size
+                val line=buildCardRow(rowItems,cards,flatIndex,count,width,gap,scroll,list,preview,false,{ restoringScroll })
+                list.addView(line,lp(-1,-2).apply { bottomMargin=dp(10) })
+                rows+=cards.drop(before)
+            }
+        }
+        rows.forEachIndexed { r,rowCards ->
+            rowCards.forEachIndexed { c,card ->
+                card.nextFocusLeftId=if(c==0) card.id else rowCards[c-1].id
+                card.nextFocusRightId=if(c==rowCards.lastIndex) card.id else rowCards[c+1].id
+                card.nextFocusUpId=if(r>0) rows[r-1].getOrNull(c)?.id ?: rows[r-1].first().id
+                    else tabRefresh?.id ?: nav[tab].id
+                card.nextFocusDownId=if(r<rows.lastIndex) rows[r+1].getOrNull(c)?.id ?: rows[r+1].first().id else card.id
+            }
+        }
+        nav.forEach { it.nextFocusDownId=tabRefresh?.id ?: rows.firstOrNull()?.first()?.id ?: nav[tab].id }
+        tabRefresh?.nextFocusDownId=rows.firstOrNull()?.first()?.id ?: nav[tab].id
+        when {
+            nav.any { it.hasFocus() } || tabRefresh?.hasFocus()==true -> Unit
+            focusNav -> nav[tab].requestFocus()
+            else -> {
+                val target=cards.firstOrNull { (it as? LinearLayout)?.tag==catalogFocus } ?: rows.firstOrNull()?.firstOrNull()
+                if(target!=null) target.requestFocus() else nav[tab].requestFocus()
+            }
         }
         val savedScroll=scrollPositions[catalogPageKey]
         scroll.post {
@@ -1958,7 +2036,7 @@ class MainActivity: Activity() {
         val claimedHttp=if(prefetched!=null) prefetchHttp.also { prefetchHttp=null } else null
         saveProgress(); library.flush(); invalidatePage(); favoriteMonitor.stop(); releaseCatalogViews()
         if(reuse) {
-            cancelRecovery(); cancelPrefetch(); tvTools.close()
+            cancelRecovery(); cancelFirstFrameWatchdog(); cancelPrefetch(); tvTools.close()
             episodePanel?.dismiss(); episodePanel=null; speedDialog?.dismiss(); speedDialog=null
             playerListener?.let { player?.removeListener(it) }; playerListener=null
             player?.stop(); player?.clearMediaItems()
@@ -2068,6 +2146,7 @@ class MainActivity: Activity() {
                 override fun onRenderedFirstFrame() {
                     if(active() && firstFrame) {
                         firstFrame=false
+                        cancelFirstFrameWatchdog()
                         android.util.Log.i("HongguoTV","Playback first frame episode=${episodeIndex+1} preloaded=${prefetched!=null} reused=$reuse elapsedMs=${android.os.SystemClock.elapsedRealtime()-playbackStarted}")
                     }
                 }
@@ -2082,8 +2161,21 @@ class MainActivity: Activity() {
             playerListener=listener; p.addListener(listener)
             val source=ProgressiveMediaSource.Factory { VideoDataSource(remote) }.createMediaSource(MediaItem.Builder().setMediaId(requestedId).setUri("hongguotv://episode/$requestedId").setMimeType(MimeTypes.VIDEO_MP4).build())
             p.setMediaSource(source); p.seekTo(position.coerceAtLeast(0)); p.prepare(); p.playWhenReady=foreground && requestedAutoplay && !pausedForLifecycle && episodePanel==null
+            // 电视固件偶发 GRM 解码资源耗尽（AcquireDispBuf no disp buf resource can be used）
+            // 时播放器会一直停在缓冲圈且不会触发 onPlayerError；首帧超时给出可操作提示。
+            cancelFirstFrameWatchdog()
+            val watchdog=Runnable {
+                if(screen=="player" && !playError && player===p && generation==ticket && firstFrame) {
+                    android.util.Log.w("HongguoTV","First frame timeout episode=${episodeIndex+1} elapsedMs=${android.os.SystemClock.elapsedRealtime()-playbackStarted}: decoder resource or stream stalled")
+                    playbackText?.text="首帧超时，电视解码资源可能被占用；可重试或重启电视"
+                    android.widget.Toast.makeText(this,"播放长时间无画面：可返回重进，或重启电视释放解码资源",android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+            firstFrameWatchdog=watchdog; main.postDelayed(watchdog,12000)
         }, { problem -> playerFailure(problem) })
     }
+    private var firstFrameWatchdog: Runnable?=null
+    private fun cancelFirstFrameWatchdog() { firstFrameWatchdog?.let { main.removeCallbacks(it) }; firstFrameWatchdog=null }
     /** 自动连播到下一季（2026-12-15）：最后一集播完后找同系列下一季，有则直接开播。 */
     private var autoSeasonPending=false
     private var seasonSwitchJob: java.util.concurrent.Future<*>?=null
@@ -2551,7 +2643,7 @@ class MainActivity: Activity() {
         )
     }
     private fun releasePlayer() {
-        cancelRecovery(); cancelPrefetch(); mediaSession.deactivate(); tvTools.close()
+        cancelRecovery(); cancelFirstFrameWatchdog(); cancelPrefetch(); mediaSession.deactivate(); tvTools.close()
         val wasForeground=foreground; foreground=false
         val oldPanel=episodePanel; episodePanel=null; oldPanel?.dismiss(); foreground=wasForeground
         speedDialog?.dismiss(); speedDialog=null

@@ -50,7 +50,7 @@ cat > "$TMP/update.json" <<JSON
     "size": ${SIZE},
     "sha256": "${SHA}"
   },
-  "notes": "自有发布通道：修复短剧取流与播放，电视检查更新只读取本仓库 release 分支。"
+  "notes": "${RELEASE_NOTES:-自有发布通道：修复短剧取流与播放，电视检查更新只读取本仓库 release 分支。}"
 }
 JSON
 (cd "$TMP" && sha256sum "hongguotv-kotlin-${VERSION}-android7.apk" update.json > SHA256SUMS)
