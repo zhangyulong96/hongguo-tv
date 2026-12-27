@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10079,
-  "versionName": "1.0.79",
+  "versionCode": 10080,
+  "versionName": "1.0.80",
   "minSdk": 24,
-  "tag": "kotlin-v1.0.79",
-  "sourceCommit": "3ccc7c3f8d686b43fb4253b736ccd8336b4e6467",
+  "tag": "kotlin-v1.0.80",
+  "sourceCommit": "0d17db5f34ff2c7647fbd9f1887bf9c4971e9058",
   "apk": {
-    "name": "hongguotv-kotlin-1.0.79-android7.apk",
-    "size": 3101637,
-    "sha256": "848ea89bf2bf914424ddfbc592a06ff6332615b1273a1cba631da7f1c6d0b48d"
+    "name": "hongguotv-kotlin-1.0.80-android7.apk",
+    "size": 3102245,
+    "sha256": "80aa6e84433b3c6b0e865e3f771e296d6010bb56122ee2295465a7bc8c99a6c5"
   },
-  "notes": "自有发布通道：预约页按已上线/未上线分区展示并在预约剧上线时提示；播放首帧超时自动诊断电视解码资源占用；延续 1.0.77 的 HEVC 虚标 L6.2 修复。"
+  "notes": "自有发布通道：播放设置新增「播放诊断」查看实时清晰度、缓冲与实际解码信息；预约页分区与新上线提示；播放首帧超时诊断；延续 HEVC 虚标 L6.2 修复。"
 }
