@@ -24,9 +24,11 @@ OUT="$TMP/hongguotv-kotlin-${VERSION}-android7.apk"
 cp "$SRC" "$OUT"
 
 BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)"
+APKSIGNER="$BUILD_TOOLS/apksigner"; [ -f "$APKSIGNER" ] || APKSIGNER="$BUILD_TOOLS/apksigner.bat"
+AAPT="$BUILD_TOOLS/aapt"; [ -f "$AAPT" ] || AAPT="$BUILD_TOOLS/aapt.exe"
 echo "== 2. 校验 APK 签名与版本 =="
-"$BUILD_TOOLS/apksigner" verify --print-certs "$OUT" | head -4
-"$BUILD_TOOLS/aapt" dump badging "$OUT" | grep -E "^package:" | head -1
+"$APKSIGNER" verify --print-certs "$OUT" | head -4
+"$AAPT" dump badging "$OUT" | grep -E "^package:" | head -1
 
 IFS=. read -r MAJOR MINOR PATCH <<< "$VERSION"
 CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
@@ -55,7 +57,7 @@ JSON
 
 echo "== 3. 发布到 origin 的 release 分支 =="
 export GIT_INDEX_FILE="$TMP/release.index"
-(cd "$TMP" && git add -f "hongguotv-kotlin-${VERSION}-android7.apk" update.json SHA256SUMS)
+git --work-tree="$TMP" add -f "hongguotv-kotlin-${VERSION}-android7.apk" update.json SHA256SUMS
 TREE="$(git write-tree)"
 PARENT=""
 if git fetch -q origin release; then
@@ -66,6 +68,6 @@ if [ -n "$PARENT" ]; then
 else
   COMMIT_SHA="$(git commit-tree "$TREE" -m "发布红果TV ${VERSION} 到自有电视更新通道")"
 fi
-git push origin "${COMMIT_SHA}:release"
+git push origin "${COMMIT_SHA}:refs/heads/release"
 unset GIT_INDEX_FILE
 echo "完成：versionName=$VERSION versionCode=$CODE sha256=$SHA"

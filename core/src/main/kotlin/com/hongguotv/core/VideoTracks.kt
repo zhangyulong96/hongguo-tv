@@ -6,7 +6,13 @@ package com.hongguotv.core
  * so a portrait 720P stream is 720x1280 even when displayed differently.
  */
 object VideoTracks {
-    data class Track(val fourcc: String, val width: Int, val height: Int)
+    /** [profile]/[level] come from the hvcC/avcC decoder-configuration box when present
+     *  (HEVC general_profile_idc + general_level_idc, AVC profile_idc + level_idc),
+     *  so the app can check real codec profile/level support before handing a tier to ExoPlayer. */
+    data class Track(val fourcc: String, val width: Int, val height: Int,
+                     val profile: Int? = null, val level: Int? = null) {
+        val codecTag get() = if (profile == null || level == null) fourcc else "$fourcc.$profile.L$level"
+    }
 
     fun videoTrack(header: ByteArray): Track? {
         if (header.size < 32 || String(header, 4, 4, Charsets.US_ASCII) != "ftyp") return null
@@ -29,7 +35,20 @@ object VideoTracks {
             val width = (header[entry.start + 32].u() shl 8) or header[entry.start + 33].u()
             val height = (header[entry.start + 34].u() shl 8) or header[entry.start + 35].u()
             if (width <= 0 || height <= 0) continue
-            return Track(String(header, entry.start + 4, 4, Charsets.US_ASCII), width, height)
+            val fourcc = String(header, entry.start + 4, 4, Charsets.US_ASCII)
+            var profile: Int? = null; var level: Int? = null
+            val hvcC = MediaCrypto.find(header, "hvcC", entry.start + 8, entry.end)
+            if (hvcC != null && hvcC.end - hvcC.body >= 13) {
+                profile = header[hvcC.body + 1].u() and 0x1f
+                level = header[hvcC.body + 12].u()
+            } else {
+                val avcC = MediaCrypto.find(header, "avcC", entry.start + 8, entry.end)
+                if (avcC != null && avcC.end - avcC.body >= 4) {
+                    profile = header[avcC.body + 1].u()
+                    level = header[avcC.body + 3].u()
+                }
+            }
+            return Track(fourcc, width, height, profile, level)
         }
         return null
     }

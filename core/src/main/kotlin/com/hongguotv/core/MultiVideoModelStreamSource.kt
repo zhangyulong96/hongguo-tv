@@ -146,7 +146,11 @@ internal class MultiVideoModelStreamSource(
             fetch = { url -> fallbackJson(url) },
             tiers = { model, seed -> ladderTiers(model, seed) },
         )
-        if (negotiated.isNotEmpty()) return (inline + negotiated).distinctBy { it.url }
+        if (negotiated.isNotEmpty()) {
+            val merged = (inline + negotiated).distinctBy { it.url }
+            println("[HongguoTV] StreamLadder negotiation triggered: inline=${inline.map { "${it.quality}/${it.codec}" }} negotiated=${negotiated.map { "${it.quality}/${it.codec}" }}")
+            return merged
+        }
         return inline
     }
 

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.media.MediaCodecList
 import android.media.MediaFormat
+import android.media.MediaCodecInfo
 import com.hongguotv.core.StreamInfo
 import com.hongguotv.core.VideoTracks
 
@@ -62,7 +63,10 @@ object CodecCapabilities {
 
     fun supports(info: StreamInfo) = supports(info.codec, info.width, info.height)
 
-    fun supports(track: VideoTracks.Track) = supports(track.fourcc, track.width, track.height)
+    /** 只做尺寸初筛；profile/level 由 PlaybackRenderers 的兼容硬件解码候选统一裁决。
+     * 片源常把小尺寸 SDR Main 视频虚标 hvc1.1.6.L186，按 level 直接拒绝会让全档无法播放。 */
+    fun supports(track: VideoTracks.Track): Boolean =
+        supports(track.fourcc, track.width, track.height)
 
     /**
      * Records a runtime decode failure; true when the static probe had claimed support
@@ -99,7 +103,9 @@ object CodecCapabilities {
                             .filter { type -> runCatching { info.getCapabilitiesForType(type) }.isSuccess }
                             .map { type ->
                                 val video = info.getCapabilitiesForType(type).videoCapabilities
-                                "${info.name} $type up to ${video.supportedWidths.upper}x${video.supportedHeights.upper}"
+                                val levels = info.getCapabilitiesForType(type).profileLevels
+                                    .joinToString(",") { "p${it.profile}/l${it.level}" }
+                                "${info.name} $type up to ${video.supportedWidths.upper}x${video.supportedHeights.upper} profiles=[$levels]"
                             }
                     }
             }.getOrNull() ?: return

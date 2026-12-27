@@ -63,32 +63,61 @@ internal fun openStream(
         id, maxQuality, type, metadataAhead, speculative,
         acceptable = { it.qualityValue <= maxQuality && supportsTier(it) },
     )
-    val pool = ladder.filter(supportsTier).ifEmpty { ladder }
-    val pick =
-        pool.filter { it.qualityValue in 1..maxQuality }.maxWithOrNull(betterTier)
-            ?: pool.filter { it.qualityValue <= 0 }.maxWithOrNull(betterTier)
-            ?: pool.minWithOrNull(betterTier)
-            ?: return null
-    val alternates = pool.filter { it !== pick && it.qualityValue <= pick.qualityValue }
-        .sortedWith(betterTier.reversed())
-    for (tier in listOf(pick) + alternates) {
-        val video = RemoteVideo(http, tier)
-        try {
-            video.prepare()
-            val track = video.trackInfo()
-            if (supportsTrack(track)) return OpenedStream(video, tier, ladder, track)
+    Log.i(
+        "HongguoTV",
+        "openStream id=$id maxQuality=${maxQuality}P type=$type speculative=$speculative " +
+            "ladder=${ladder.size} [" + ladder.joinToString("; ") {
+                "${it.quality}/${it.codec}/${it.width}x${it.height}/cap=${supportsTier(it)}"
+            } + "]",
+    )
+    fun walk(candidates: List<StreamInfo>): OpenedStream? {
+        val pool = candidates.filter(supportsTier).ifEmpty { candidates }
+        val pick =
+            pool.filter { it.qualityValue in 1..maxQuality }.maxWithOrNull(betterTier)
+                ?: pool.filter { it.qualityValue <= 0 }.maxWithOrNull(betterTier)
+                ?: pool.minWithOrNull(betterTier)
+                ?: return null
+        val alternates = pool.filter { it !== pick && it.qualityValue <= pick.qualityValue }
+            .sortedWith(betterTier.reversed())
+        for (tier in listOf(pick) + alternates) {
             Log.i(
                 "HongguoTV",
-                "Skipped ${tier.quality} ${tier.codec}: coded ${track?.width}x${track?.height} beyond decoder capability",
+                "openStream try id=$id ${tier.quality} ${tier.codec} ${tier.width}x${tier.height} url=${tier.url}",
             )
-            video.close()
-        } catch (error: Exception) {
-            video.close()
-            throw error
+            val video = RemoteVideo(http, tier)
+            try {
+                video.prepare()
+                val track = video.trackInfo()
+                Log.i("HongguoTV", "openStream prepared id=$id track=${track?.codecTag}/${track?.width}x${track?.height} supportsTrack=${supportsTrack(track)} levelPatched=${video.levelPatched}")
+                if (supportsTrack(track)) return OpenedStream(video, tier, candidates, track)
+                Log.i(
+                    "HongguoTV",
+                    "Skipped ${tier.quality} ${tier.codec}: coded ${track?.codecTag}/${track?.width}x${track?.height} beyond decoder capability",
+                )
+                video.close()
+            } catch (error: Exception) {
+                video.close()
+                throw error
+            }
         }
+        if (candidates.isNotEmpty()) throw NoPlayableQualityException()
+        return null
     }
-    if (ladder.isNotEmpty()) throw NoPlayableQualityException()
-    return null
+    return try {
+        walk(ladder)
+    } catch (e: NoPlayableQualityException) {
+        // 首推模型的 MP4 头里所有档位都超出本机 profile/level（如 HEVC L6.2 超过
+        // 电视 L4.1）：按官方播放器兼容路径协商 codec_type=1/3，再走一遍能力校验。
+        if (speculative) throw e
+        val compat = repository.playbackTiers(
+            id, maxQuality, type, metadataAhead, speculative,
+            acceptable = { false },
+        ).filter { it.url !in ladder.map { t -> t.url } }
+        Log.i("HongguoTV", "openStream compat tiers=${compat.size} [" +
+            compat.joinToString("; ") { "${it.quality}/${it.codec}/${it.width}x${it.height}" } + "]")
+        if (compat.isEmpty()) throw e
+        walk(ladder + compat)
+    }
 }
 
 /** Lowest ladder tier strictly below the attempted quality; null = no dead-end button. */

@@ -1946,6 +1946,7 @@ class MainActivity: Activity() {
         }
     }
     private fun playEpisode(index: Int,position: Long=0,autoplay: Boolean=true,recovering: Boolean=false,autoDowngrade: Boolean=false) {
+        android.util.Log.i("HongguoTV","playEpisode start index=$index position=$position autoplay=$autoplay recovering=$recovering maxQuality=${library.maxQuality} contentType=${detail?.contentType}")
         updater.interrupt()
         autoSeasonPending=false; seasonSwitchJob?.cancel(true); seasonSwitchJob=null
         val data=detail ?: return
@@ -2030,7 +2031,7 @@ class MainActivity: Activity() {
             currentTrack=opened.track; currentTier=opened.info; currentTiers=opened.tiers
             val p=player ?: run {
                 val load=DefaultLoadControl.Builder().setBufferDurationsMs(15000,30000,1000,2000).setTargetBufferBytes(12*1024*1024).build()
-                val renderers=androidx.media3.exoplayer.DefaultRenderersFactory(this).setEnableDecoderFallback(true)
+                val renderers=playbackRenderers(this)
                 ExoPlayer.Builder(this,renderers).setLoadControl(load).build().also {
                     player=it; playerView?.player=it
                     it.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),true)
@@ -2042,6 +2043,7 @@ class MainActivity: Activity() {
                 private fun active()=player===p && generation==ticket && p.currentMediaItem?.mediaId==requestedId
                 override fun onPlaybackStateChanged(state: Int) {
                     if(!active()) return
+                    android.util.Log.i("HongguoTV","Player state=$state episode=${episodeIndex+1} playWhenReady=${p.playWhenReady} buffered=${p.bufferedPercentage}%")
                     if(state==Player.STATE_READY) {
                         if(!p.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
                             playerFailure(PlaybackException("资源没有可解码的视频轨道",null,PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED))
@@ -2072,7 +2074,10 @@ class MainActivity: Activity() {
                 override fun onIsPlayingChanged(playing: Boolean) { if(active()) { if(hud.visibility==View.VISIBLE) showHud(); syncMediaSession() } }
                 override fun onPlaybackParametersChanged(parameters: PlaybackParameters) { if(active()) syncMediaSession() }
                 override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo,newPosition: Player.PositionInfo,reason: Int) { if(active()) syncMediaSession() }
-                override fun onPlayerError(error: PlaybackException) { if(active()) playerFailure(error) }
+                override fun onPlayerError(error: PlaybackException) {
+                    android.util.Log.w("HongguoTV","Player error episode=${episodeIndex+1} code=${error.errorCode} msg=${error.message}", error)
+                    if(active()) playerFailure(error)
+                }
             }
             playerListener=listener; p.addListener(listener)
             val source=ProgressiveMediaSource.Factory { VideoDataSource(remote) }.createMediaSource(MediaItem.Builder().setMediaId(requestedId).setUri("hongguotv://episode/$requestedId").setMimeType(MimeTypes.VIDEO_MP4).build())

@@ -15,6 +15,7 @@ import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.util.Log
 import androidx.core.content.FileProvider
 import com.hongguotv.core.AppUpdate
 import com.hongguotv.core.AppUpdateRepository
@@ -156,6 +157,7 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
                 val result = action()
                 main.post { if (active && generation == ticket) { busy = false; done(result); renderActions() } }
             } catch (e: Exception) {
+                Log.w("HongguoTV", "AppUpdater work failed: ${e.javaClass.simpleName}: ${e.message}")
                 main.post { if (active && generation == ticket) {
                     busy = false; ready = false; retryAfter = System.currentTimeMillis()+30*60*1000L
                     updateStatus(if (e is IOException) e.message ?: "更新失败，请重试" else "更新校验失败，请重试"); renderActions()
@@ -165,10 +167,12 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
     }
     private fun check(manual: Boolean) {
         if (busy || !active || !idle()) return
+        Log.i("HongguoTV", "AppUpdater.check manual=$manual installed=${BuildConfig.VERSION_NAME} channel=${AppUpdate.RELEASE_CHANNEL}")
         preferences.edit().putLong("last_attempt", System.currentTimeMillis()).apply()
         updateStatus("正在检查新版…")
         work({ repository.latest() }) { update ->
             available = update.takeIf { it.newerThan(BuildConfig.VERSION_NAME, Build.VERSION.SDK_INT) }; ready = false
+            Log.i("HongguoTV", "AppUpdater.check result remote=${update.versionName} available=${available?.versionName}")
             if (available == null) {
                 updateStatus(if (update.minSdk > Build.VERSION.SDK_INT) "新版需要 Android API ${update.minSdk}，当前电视继续使用本版" else "已是最新版本 ${BuildConfig.VERSION_NAME}")
                 worker.execute { apk.delete() }

@@ -164,9 +164,12 @@ class AppUpdateRepository : java.io.Closeable {
                         while (true) { val n = input.read(buffer); if (n < 0) break; if (out.size() + n > 65536) throw IOException("更新信息过大"); out.write(buffer, 0, n) }
                         out.toByteArray()
                     } ?: throw IOException("更新信息为空")
-                    try { AppUpdate.parse(bytes.toString(Charsets.UTF_8)) } catch (_: Exception) { throw IOException("更新信息格式不正确") }
+                    val parsed = try { AppUpdate.parse(bytes.toString(Charsets.UTF_8)) } catch (_: Exception) { throw IOException("更新信息格式不正确") }
+                    println("[HongguoTV] AppUpdate.latest ok url=$prefix/${AppUpdate.REPOSITORY}/release/update.json version=${parsed.versionName}")
+                    parsed
                 }
             } catch (e: IOException) {
+                println("[HongguoTV] AppUpdate.latest fail url=$prefix/${AppUpdate.REPOSITORY}/release/update.json: ${e.message}")
                 if (e.message == "尚无可用的自动更新版本" || e.message == "更新信息格式不正确") throw e
                 lastError = e
             }

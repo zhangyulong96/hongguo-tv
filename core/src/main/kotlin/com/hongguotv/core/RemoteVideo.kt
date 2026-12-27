@@ -15,6 +15,9 @@ class RemoteVideo(private val http: OkHttpClient, val info: StreamInfo): Closeab
     var total: Long=0; private set
     private lateinit var prepared: MediaCrypto.Prepared
     @Volatile private var prefix=byteArrayOf()
+    private var carry=byteArrayOf()
+    /** True when an overstated HEVC level_idc was rewritten to a decoder-compatible L4.0. */
+    var levelPatched: Boolean=false; private set
     private fun range(start: Long,end: Long): Range {
         if(closed) throw IOException("播放请求已取消")
         require(start>=0 && end>=start && end-start<8*1024*1024)
@@ -43,6 +46,8 @@ class RemoteVideo(private val http: OkHttpClient, val info: StreamInfo): Closeab
         val header=if(end>first.bytes.size) first.bytes+range(first.bytes.size.toLong(),end-1L).bytes else first.bytes.copyOf(end)
         prepared=MediaCrypto.prepare(header,info.key)
         if(prepared.samples.any { it.end>total }) throw IOException("视频样本超出资源大小")
+        levelPatched=HevcLevelCompat.patchHeader(prepared.header)
+        carry=byteArrayOf()
         return this
     }
     /** Bounded warm-up. Retains raw bytes so decryption still uses the absolute sample offset. */
@@ -52,7 +57,7 @@ class RemoteVideo(private val http: OkHttpClient, val info: StreamInfo): Closeab
         if(prefix.size<size) prefix=prefix+range(prefix.size.toLong(),size-1L).bytes
         return this
     }
-    fun read(start: Long,length: Int): ByteArray {
+    @Synchronized fun read(start: Long,length: Int): ByteArray {
         require(length in 1..1024*1024 && start>=0)
         if(closed) throw IOException("播放请求已取消")
         if(start>=total) return byteArrayOf()
@@ -60,7 +65,9 @@ class RemoteVideo(private val http: OkHttpClient, val info: StreamInfo): Closeab
         val available=(minOf(end,cached.size.toLong())-start).coerceAtLeast(0).toInt()
         val first=if(available>0) cached.copyOfRange(start.toInt(),start.toInt()+available) else byteArrayOf()
         val raw=if(start+available<end) first+range(start+available,end-1).bytes else first
-        return MediaCrypto.decrypt(raw,start,info.key,prepared)
+        val decrypted=MediaCrypto.decrypt(raw,start,info.key,prepared)
+        if(levelPatched) carry=HevcLevelCompat.patchChunk(decrypted,carry)
+        return decrypted
     }
     /** Coded video size from the prepared (decrypted) MP4 header; null before prepare(). */
     @Synchronized fun trackInfo(): com.hongguotv.core.VideoTracks.Track? {
