@@ -5,6 +5,15 @@
 - 收藏和历史保存在本机，不上传任何账号数据
 - APK 不含 JNI 库，ARM32 / ARM64 / x86 / x86_64 均可运行；视频解码能力依赖设备
 
+## 本分支（develope）发布与同步
+
+本仓库 `zhangyulong96/hongguo-tv` 的 `develope` 分支基于 `fyworld/hongguoTV` 修复版（上游 `N3urda/hongguoTV` 官方 0.16.37 之后播放接口失效的修复），电视端「检查更新」只读取本仓库 `release` 分支的 `update.json` 与签名 APK，不再跟随官方更新通道。
+
+- `develope`：日常优化与官方同步合并分支；`release`：电视更新发布分支（update.json + APK + SHA256SUMS）。
+- 远端：`upstream` = `N3urda/hongguoTV`（官方），`origin` = 本仓库。
+- 同步流程：`.github/workflows/sync-official.yml` 每日拉取官方 main 尝试合并进 `develope`；有冲突时推 `official-conflict` 分支并生成报告，由维护者逐处语义合并后重新发布。
+- 发布流程：改 `develope` → 本地编译签名 → 推送 APK/update.json 到 `release` 分支，电视即可检查更新。
+
 ## ⚠ v1.0.0 用户升级指引
 
 v1.0.0 的应用内更新器存在校验 bug（检查更新显示「更新信息格式不正确」），无法自动升级。请到 [Releases](https://github.com/fyworld/hongguoTV/releases/latest) 手动下载最新 APK 覆盖安装（同签名，收藏与观看记录保留）。升级到 v1.0.1 及以上版本后恢复自动更新。

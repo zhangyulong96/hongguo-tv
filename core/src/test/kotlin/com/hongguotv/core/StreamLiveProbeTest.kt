@@ -11,8 +11,8 @@ import java.util.concurrent.TimeUnit
  */
 class StreamLiveProbeTest {
     @org.junit.Test
-    @org.junit.Ignore("hits the live API - run manually only")
     fun probe() {
+        org.junit.Assume.assumeTrue("设置 PROBE_LIVE=1 才访问线上取流接口", System.getenv("PROBE_LIVE") == "1")
         val http = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
         val transport = AppApiTransport(http)
         val source = MultiVideoModelStreamSource(transport, http)

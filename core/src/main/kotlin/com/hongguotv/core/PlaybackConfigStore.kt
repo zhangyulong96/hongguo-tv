@@ -34,6 +34,10 @@ object PlaybackConfigStore {
      * 有账号时可以在这里再加一条，优先级放到最前。
      */
     internal val SOURCES = listOf(
+        // 自有发布通道优先：我们可以在 develope 直接调整取流配置，再回退到上游修复源
+        "https://ghfast.top/https://raw.githubusercontent.com/zhangyulong96/hongguo-tv/develope/configs/playback.json",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/zhangyulong96/hongguo-tv/develope/configs/playback.json",
+        "https://raw.githubusercontent.com/zhangyulong96/hongguo-tv/develope/configs/playback.json",
         // GitHub 加速中转：实时回源（无 CDN 缓存），配置更新立刻可见。放最前，
         // 因为「平台换了参数 → 我们希望几小时内生效」，jsDelivr 的分支缓存会拖到 12h。
         "https://ghfast.top/https://raw.githubusercontent.com/fyworld/hongguoTV/main/configs/playback.json",

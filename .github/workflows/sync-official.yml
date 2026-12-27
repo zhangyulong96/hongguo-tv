@@ -1,0 +1,68 @@
+name: 同步官方上游
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出 develope 完整历史
+        uses: actions/checkout@v4
+        with:
+          ref: develope
+          fetch-depth: 0
+
+      - name: 拉取官方 N3urda/hongguoTV main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/N3urda/hongguoTV.git || true
+          git fetch upstream main --no-tags
+          OFFICIAL_SHA=$(git rev-parse upstream/main)
+          echo "OFFICIAL_SHA=$OFFICIAL_SHA" >> "$GITHUB_ENV"
+          echo "官方 main: $OFFICIAL_SHA"
+
+      - name: 尝试无冲突合并进 develope
+        id: merge
+        run: |
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "status=up-to-date" >> "$GITHUB_OUTPUT"
+            echo "官方提交已全部并入 develope，无需操作"
+            exit 0
+          fi
+          git checkout -b official-sync
+          if git merge --no-edit --no-ff upstream/main -m "同步官方 N3urda/hongguoTV（$OFFICIAL_SHA）"; then
+            git push origin official-sync:develope
+            echo "status=merged" >> "$GITHUB_OUTPUT"
+            echo "已自动合并官方 $OFFICIAL_SHA 到 develope"
+          else
+            git merge --abort || true
+            git checkout -b official-conflict "$(git rev-parse origin/develope)"
+            {
+              echo "# 官方同步冲突报告"
+              echo
+              echo "- 官方提交：$OFFICIAL_SHA（N3urda/hongguoTV main）"
+              echo "- 目标分支：develope"
+              echo "- 触发时间：$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              echo
+              echo "## 冲突文件"
+              echo
+              echo '```'
+              git merge-tree "$(git merge-base HEAD upstream/main)" HEAD upstream/main \
+                | grep -E '^(changed in both|  base|  our|  their|<<<<<<<)' || true
+              echo '```'
+              echo
+              echo "合并前先核对取流核心（core/ContentRepository.kt、PlaybackConfigStore.kt）与自有更新通道（AppUpdates.kt），逐处语义合并，保留自有用例。"
+            } > OFFICIAL-SYNC-CONFLICT.md
+            git add OFFICIAL-SYNC-CONFLICT.md
+            git commit -m "记录官方同步冲突（$OFFICIAL_SHA）"
+            git push -f origin official-conflict
+            echo "status=conflict" >> "$GITHUB_OUTPUT"
+            echo "存在冲突，已推送 official-conflict 分支与冲突报告"
+          fi

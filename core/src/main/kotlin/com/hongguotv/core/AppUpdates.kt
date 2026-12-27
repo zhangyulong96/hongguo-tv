@@ -17,9 +17,12 @@ data class AppUpdate(val versionCode: Long, val versionName: String, val minSdk:
      *  each release (Dangbei launchers only refresh their icon cache when it changes),
      *  and the update channel still decides "newer" by name, not by code. */
     fun newerThan(installedName: String, sdk: Int) = versionName != installedName && minSdk <= sdk && versionNewer(versionName, installedName)
-    val downloadUrl get() = "$RELEASES/download/$tag/$fileName"
+    val downloadUrl get() = "$RELEASE_CHANNEL/$fileName"
     companion object {
-        const val REPOSITORY = "fyworld/hongguoTV"
+        const val REPOSITORY = "zhangyulong96/hongguo-tv"
+        /** 自有发布通道：release 分支直接提供 update.json 与已签名 APK，
+         *  电视「检查更新」只认本仓库，不再跟随上游官方或 fyworld。 */
+        const val RELEASE_CHANNEL = "https://raw.githubusercontent.com/$REPOSITORY/release"
         const val RELEASES = "https://github.com/$REPOSITORY/releases"
         const val MAX_APK_BYTES = 80L * 1024 * 1024
         /** Semantic comparison of dotted numeric versions (1.0.10 > 1.0.9). */
@@ -69,19 +72,18 @@ data class AppUpdate(val versionCode: Long, val versionName: String, val minSdk:
  */
 object UpdateMirrors {
     val prefixes: List<String> = listOf(
-        "https://github.com",
-        "https://ghfast.top/https://github.com",
-        "https://gh.llkk.cc/https://github.com",
-        "https://gh-proxy.com/https://github.com",
-        "https://ghproxy.net/https://github.com"
+        "https://raw.githubusercontent.com",
+        "https://ghfast.top/https://raw.githubusercontent.com",
+        "https://gh.llkk.cc/https://raw.githubusercontent.com",
+        "https://gh-proxy.com/https://raw.githubusercontent.com",
+        "https://ghproxy.net/https://raw.githubusercontent.com"
     )
-    /** Each prefix proxies the canonical GitHub URL: strip GitHub's origin and keep the
-     *  path, so "https://github.com" + path and "https://gh-proxy.com/https://github.com"
-     *  + path both resolve to a single hostname (the old removePrefix("https://") built
-     *  doubled-host URLs like github.com/github.com/... which 404 on every channel). */
-    fun downloadUrl(update: AppUpdate, prefix: String): String = prefix + update.downloadUrl.removePrefix("https://github.com")
+    /** Each prefix proxies the canonical raw URL: strip the origin and keep the path,
+     *  so direct and mirror URLs both resolve to a single hostname. */
+    fun downloadUrl(update: AppUpdate, prefix: String): String =
+        prefix + update.downloadUrl.removePrefix("https://raw.githubusercontent.com")
 
-    const val DIRECT_PREFIX = "https://github.com"
+    const val DIRECT_PREFIX = "https://raw.githubusercontent.com"
     /** update.json is a few hundred bytes: a reachable GitHub answers well within 8s. */
     const val DIRECT_CHECK_TIMEOUT_MS = 8_000L
     /** APK cap = floor + size at a minimal acceptable direct speed (10 MB -> ~163s),
@@ -134,7 +136,7 @@ class AppUpdateRepository : java.io.Closeable {
             val url = chain.request().url
             // Follow GitHub's CDN redirects, never cleartext or arbitrary manifest-provided hosts.
             // Mirror hosts are fixed constants, not derived from update.json, so they cannot be hijacked.
-            if (url.scheme != "https" || url.host !in setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com", "ghfast.top", "gh.llkk.cc", "gh-proxy.com", "ghproxy.net"))
+            if (url.scheme != "https" || url.host !in setOf("raw.githubusercontent.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com", "ghfast.top", "gh.llkk.cc", "gh-proxy.com", "ghproxy.net"))
                 throw IOException("更新下载地址不受支持")
             chain.proceed(chain.request())
         }.build()
@@ -148,7 +150,7 @@ class AppUpdateRepository : java.io.Closeable {
         var lastError: IOException? = null
         for (prefix in UpdateMirrors.prefixes) {
             try {
-                val call = http.newCall(request("$prefix/${AppUpdate.REPOSITORY}/releases/latest/download/update.json"))
+                val call = http.newCall(request("$prefix/${AppUpdate.REPOSITORY}/release/update.json"))
                 // GitHub direct: fail fast (mainland networks hang instead of refusing,
                 // so a long timeout just delays the handover to a mirror). Mirrors keep
                 // the generous 25s budget.

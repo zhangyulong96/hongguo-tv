@@ -34,7 +34,7 @@ class AppUpdatesTest {
         assertFalse(AppUpdate.versionNewer("1.0", "1.0.1"))
     }
     @Test fun downloadUrlUsesOnlyFixedRepositoryAndValidatedNames() {
-        assertEquals("https://github.com/fyworld/hongguoTV/releases/download/kotlin-v0.9.0-build.1/hongguotv-kotlin-0.9.0-build.1-android8.apk", update().downloadUrl)
+        assertEquals("https://raw.githubusercontent.com/zhangyulong96/hongguo-tv/release/hongguotv-kotlin-0.9.0-build.1-android8.apk", update().downloadUrl)
         for (value in listOf("../../bad.apk", "evil.apk", "https://example.com/evil.apk", "hongguotv-kotlin-1/2-android8.apk", "hongguotv-kotlin-1.0.0-android9.apk")) {
             val o = json(); o.getJSONObject("apk").put("name", value)
             assertThrows(IllegalArgumentException::class.java) { AppUpdate.parse(o.toString()) }
@@ -45,7 +45,7 @@ class AppUpdatesTest {
         val o = json().put("versionCode", 11).put("versionName", "1.0.1").put("minSdk", 24).put("tag", "kotlin-v1.0.1")
         o.getJSONObject("apk").put("name", "hongguotv-kotlin-1.0.1-android7.apk")
         val update = AppUpdate.parse(o.toString())
-        assertEquals("https://github.com/fyworld/hongguoTV/releases/download/kotlin-v1.0.1/hongguotv-kotlin-1.0.1-android7.apk", update.downloadUrl)
+        assertEquals("https://raw.githubusercontent.com/zhangyulong96/hongguo-tv/release/hongguotv-kotlin-1.0.1-android7.apk", update.downloadUrl)
         assertTrue(update.newerThan("1.0.0", 24))
         assertThrows(IllegalArgumentException::class.java) { AppUpdate.parse(json().put("minSdk", 23).toString()) }
     }
@@ -95,22 +95,22 @@ class AppUpdatesTest {
         // GitHub direct + four mainland mirrors (verified live 2026-10-30: all serve
         // update.json and full APK bytes with Range support under a browser UA).
         assertEquals(5, UpdateMirrors.prefixes.size)
-        assertEquals("https://github.com", UpdateMirrors.prefixes[0])
+        assertEquals("https://raw.githubusercontent.com", UpdateMirrors.prefixes[0])
         for (prefix in UpdateMirrors.prefixes) {
             assertTrue(prefix.startsWith("https://"))
-            assertTrue(prefix.endsWith("github.com") || prefix.endsWith("/https://github.com"))
+            assertTrue(prefix.endsWith("raw.githubusercontent.com") || prefix.endsWith("/https://raw.githubusercontent.com"))
         }
     }
     @Test fun mirrorDownloadUrlsHaveASingleHostname() {
         val update = update()
-        // The canonical GitHub URL itself.
-        assertEquals(update.downloadUrl, UpdateMirrors.downloadUrl(update, "https://github.com"))
+        // The canonical raw URL itself.
+        assertEquals(update.downloadUrl, UpdateMirrors.downloadUrl(update, "https://raw.githubusercontent.com"))
         for (prefix in UpdateMirrors.prefixes) {
             val url = UpdateMirrors.downloadUrl(update, prefix)
-            // No doubled-host segment in the path: github.com/github.com/... 404s.
-            assertFalse(url.contains("github.com/github.com"))
+            // No doubled-host segment in the path.
+            assertFalse(url.contains("raw.githubusercontent.com/raw.githubusercontent.com"))
             assertTrue(url.startsWith(prefix))
-            assertTrue(url.endsWith("/fyworld/hongguoTV/releases/download/${update.tag}/${update.fileName}"))
+            assertTrue(url.endsWith("/zhangyulong96/hongguo-tv/release/${update.fileName}"))
         }
     }
     @Test fun githubDirectFailsFastWhileMirrorsStayGenerous() {
