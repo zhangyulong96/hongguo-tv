@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "packageName": "com.hongguotv.nativeapp",
+  "versionCode": 10066,
+  "versionName": "1.0.66",
+  "minSdk": 24,
+  "tag": "kotlin-v1.0.66",
+  "sourceCommit": "89748dfe718fffecbcbd43499343719734999b44",
+  "apk": {
+    "name": "hongguotv-kotlin-1.0.66-android7.apk",
+    "size": 3096893,
+    "sha256": "ab9791d1f91fa741a8b961f5d82ecd5575df98aa0643a19bacdad0d3d063a636"
+  },
+  "notes": "自有发布通道：修复短剧取流与播放，电视检查更新只读取本仓库 release 分支。"
+}
