@@ -205,6 +205,10 @@ class Library(context: Context) {
         get() = randomAutoplayPref ?: prefs.getBoolean("randomAutoplay", true).also { randomAutoplayPref = it }
         set(value) { randomAutoplayPref = value; put("randomAutoplay", value) }
     private var randomAutoplayPref: Boolean? = null
+    /** 冷启动默认打开的 tab 名称（存名称而非下标，导航重排后仍指向同一个 tab）；仅本机偏好，默认首页。 */
+    var startTabLabel: String
+        get() = prefs.getString("startTabLabel", "首页") ?: "首页"
+        set(value) { put("startTabLabel", value) }
     var danmaku: Boolean
         get() = state().settings.danmaku
         set(value) { if (value != danmaku) { state().settings = state().settings.copy(danmaku = value); put("danmaku", value) } }

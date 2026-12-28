@@ -197,6 +197,8 @@ class MainActivity: Activity() {
     private var randomLoading=false
     private var randomFocusRefresh=false
     private val nav=mutableListOf<View>()
+    /** 全局导航与「启动默认页」共用的唯一 tab 列表；顺序即 tab 下标。 */
+    private val tabLabels=listOf("首页","短剧","漫剧","AI剧","搜索","随心看","排行榜","收藏","最近观看","我的预约","设置")
     private val rankButtons=mutableMapOf<RankBoard,View>()
     private var rankTitle: TextView?=null
     private var historyManage: View?=null
@@ -320,6 +322,7 @@ class MainActivity: Activity() {
         initPlaybackConfig()
         window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         library=Library(this); artwork=ArtworkLoader(this); tvTools=TvTools(this); root=FrameLayout(this).apply { setBackgroundColor(bg) }; setContentView(root)
+        tab=tabLabels.indexOf(library.startTabLabel).coerceAtLeast(0)
         // Decoder capability probe + learned runtime failures (upstream 2026-11-14 port).
         // TV boxes over-report AVC sizes; the log line makes a TV screenshot diagnostic.
         CodecCapabilities.init(this); CodecCapabilities.logDeviceCapabilities()
@@ -639,7 +642,7 @@ class MainActivity: Activity() {
         brand.addView(ImageView(this).apply { setImageResource(com.hongguotv.nativeapp.R.drawable.app_logo_transparent) },lp(dp(28),dp(28)).apply { rightMargin=dp(9) })
         brand.addView(text("红果",22f).apply { typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL) })
         top.addView(brand,lp(dp(120),dp(44)))
-        listOf("首页","短剧","漫剧","AI剧","搜索","随心看","排行榜","收藏","最近观看","我的预约","设置").forEachIndexed { index,label ->
+        tabLabels.forEachIndexed { index,label ->
             val item=addButton(top,label,index==tab) { switchTab(index) }
             fun paint(focused: Boolean) {
                 item.setTextColor(if(focused) bg else if(index==tab) accent else muted)
@@ -1483,6 +1486,13 @@ class MainActivity: Activity() {
         lateinit var danmakuStyleButton: TextView
         danmakuStyleButton=setting(playback,"弹幕样式  ·  ${danmakuStyleSummary()}") { showDanmakuStylePicker(danmakuStyleButton,false) }
         lateinit var account: TextView
+        lateinit var startTab: TextView
+        startTab=setting(device,"启动默认页  ·  ${library.startTabLabel}") {
+            tvTools.choose("启动默认页",tabLabels,startTab,{ index ->
+                library.startTabLabel=tabLabels[index]
+                startTab.text="启动默认页  ·  ${tabLabels[index]}"
+            })
+        }
         account=setting(device,"红果账号  ·  ${cloudAccount.accountLabel}") { cloudAccount.show() }
         lateinit var backup: TextView
         backup=setting(device,"手机备份与恢复") {
@@ -1504,7 +1514,7 @@ class MainActivity: Activity() {
         val license=setting(device,"开源许可") {
             AlertDialog.Builder(this).setTitle("开源许可").setMessage("红果TV以 GPL-3.0 发布。\n派生自 N3urda/hongguoTV（GPL-3.0），接口链路参考 HongguoTV-Phone-TV-NoAds（Kotlin 重写），内容协议与加密处理移植自 drpys（22261ad）。\nAndroidX Media3 / OkHttp：Apache-2.0\nKotlin：Apache-2.0\nBouncy Castle：MIT\n完整源码和许可证见 GitHub：fyworld/hongguoTV。").setPositiveButton("关闭",null).show()
         }
-        val left=listOf(qualityButton,defaultSpeed,frame,autoNextButton,randomAutoplayButton,danmakuButton,danmakuStyleButton); val right=listOf(account,backup,hidden,updates,license)
+        val left=listOf(qualityButton,defaultSpeed,frame,autoNextButton,randomAutoplayButton,danmakuButton,danmakuStyleButton); val right=listOf(startTab,account,backup,hidden,updates,license)
         listOf(left,right).forEach { items -> items.forEachIndexed { index,view ->
             view.nextFocusUpId=items.getOrNull(index-1)?.id ?: nav[tab].id
             view.nextFocusDownId=items.getOrNull(index+1)?.id ?: view.id
