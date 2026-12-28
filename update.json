@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10087,
-  "versionName": "1.0.87",
+  "versionCode": 10088,
+  "versionName": "1.0.88",
   "minSdk": 24,
-  "tag": "kotlin-v1.0.87",
-  "sourceCommit": "6c6c3454a7606507ad844743f19a0c74e247de74",
+  "tag": "kotlin-v1.0.88",
+  "sourceCommit": "7ee751e03ed3c3b53e1d12a2097276668d20623f",
   "apk": {
-    "name": "hongguotv-kotlin-1.0.87-android7.apk",
-    "size": 3034091,
-    "sha256": "60186f51ef4844f446a72b0699bc94a38944cc29d622603166d60bbf61872bd7"
+    "name": "hongguotv-kotlin-1.0.88-android7.apk",
+    "size": 3034592,
+    "sha256": "0b0469978db9d81e5cb83cda5c4dccbe4b5f0f09f12aa6b2869aaf1fafe4f64a"
   },
-  "notes": "恢复自动连播设置并增加播放结束诊断日志，修复随心看与单集播放切换判定"
+  "notes": "自有发布通道：修复短剧取流与播放，电视检查更新只读取本仓库 release 分支。"
 }
