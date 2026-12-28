@@ -2524,6 +2524,7 @@ class MainActivity: Activity() {
                     syncMediaSession()
                     if(state==Player.STATE_ENDED) {
                         saveProgress(true)
+                        android.util.Log.i("HongguoTV","Episode ended autoNext: freeLook=$freeLookActive foreground=$foreground requested=$requestedAutoplay paused=$pausedForLifecycle autoNext=${library.autoNext} tab=$tab randomAutoplay=${library.randomAutoplay} episode=${episodeIndex+1}/${data.episodes.size}")
                         if(sleepTimer.episodeEnded()) stopForSleep()
                         else if(freeLookActive && foreground && requestedAutoplay && !pausedForLifecycle) {
                             if(episodeIndex<data.episodes.lastIndex) playEpisode(episodeIndex+1)
