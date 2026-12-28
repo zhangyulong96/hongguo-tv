@@ -1590,13 +1590,12 @@ class MainActivity: Activity() {
         tree.addView(categoriesCol,lp(dp(300),-2).apply { rightMargin=dp(16) })
         tree.addView(detail,lp(0,-2).apply { weight=1f })
         parent.addView(tree)
-        fun setting(label: String,focusToggle: (()->Unit)?=null,action: ()->Unit): TextView {
+        fun setting(label: String,action: ()->Unit): TextView {
             val view=button(label,onClick=action).apply {
                 gravity=Gravity.CENTER_VERTICAL; setPadding(dp(13),dp(11),dp(13),dp(11))
                 background=rounded(bg)
                 setOnFocusChangeListener { _,focused ->
                     background=rounded(if(focused) TvStyle.raised else bg,if(focused) accent else Color.TRANSPARENT)
-                    if(focused) focusToggle?.invoke()
                 }
             }
             detail.addView(view,lp(-1,-2).apply { bottomMargin=dp(8) })
@@ -1613,32 +1612,32 @@ class MainActivity: Activity() {
                 lateinit var decoderModeButton: TextView
                 decoderModeButton=setting("解码方式  ·  ${DecoderMode.fromKey(library.decoderMode).label}") { showDecoderModePicker(decoderModeButton,false) }.apply { tag="decoder-mode" }
                 lateinit var autoNextButton: TextView
-                autoNextButton=setting("自动连播  ·  ${if(library.autoNext) "开启" else "关闭"}",focusToggle={
+                autoNextButton=setting("自动连播  ·  ${if(library.autoNext) "开启" else "关闭"}") {
                     library.autoNext=!library.autoNext
                     autoNextButton.text="自动连播  ·  ${if(library.autoNext) "开启" else "关闭"}"
-                }) {}
+                }
                 listOf(qualityButton,defaultSpeed,frame,decoderModeButton,autoNextButton)
             },
             "随心看" to {
                 lateinit var randomAutoplayButton: TextView
-                randomAutoplayButton=setting("随心看自动播  ·  ${if(library.randomAutoplay) "开启" else "关闭"}",focusToggle={
+                randomAutoplayButton=setting("随心看自动播  ·  ${if(library.randomAutoplay) "开启" else "关闭"}") {
                     library.randomAutoplay=!library.randomAutoplay
                     randomAutoplayButton.text="随心看自动播  ·  ${if(library.randomAutoplay) "开启" else "关闭"}"
-                }) {}
+                }
                 lateinit var recommendPortraitButton: TextView
-                recommendPortraitButton=setting("推荐竖屏播放的源  ·  ${if(library.recommendPortrait) "开启" else "关闭"}",focusToggle={
+                recommendPortraitButton=setting("推荐竖屏播放的源  ·  ${if(library.recommendPortrait) "开启" else "关闭"}") {
                     library.recommendPortrait=!library.recommendPortrait
                     if(library.recommendPortrait) portraitSkipped.clear()
                     recommendPortraitButton.text="推荐竖屏播放的源  ·  ${if(library.recommendPortrait) "开启" else "关闭"}"
-                }) {}
+                }
                 listOf(randomAutoplayButton,recommendPortraitButton)
             },
             "弹幕" to {
                 lateinit var danmakuButton: TextView
-                danmakuButton=setting("弹幕  ·  ${if(library.danmaku) "开启" else "关闭"}",focusToggle={
+                danmakuButton=setting("弹幕  ·  ${if(library.danmaku) "开启" else "关闭"}") {
                     library.danmaku=!library.danmaku
                     danmakuButton.text="弹幕  ·  ${if(library.danmaku) "开启" else "关闭"}"
-                }) {}
+                }
                 lateinit var danmakuStyleButton: TextView
                 danmakuStyleButton=setting("弹幕样式  ·  ${danmakuStyleSummary()}") { showDanmakuStylePicker(danmakuStyleButton,false) }
                 listOf(danmakuButton,danmakuStyleButton)
