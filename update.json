@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10082,
-  "versionName": "1.0.82",
+  "versionCode": 10083,
+  "versionName": "1.0.83",
   "minSdk": 24,
-  "tag": "kotlin-v1.0.82",
-  "sourceCommit": "8f4e86e6bd80458abf3fab8bbf608c5ff00f4647",
+  "tag": "kotlin-v1.0.83",
+  "sourceCommit": "80da105d780902cb4a5804c05e3766d4cbbac5e8",
   "apk": {
-    "name": "hongguotv-kotlin-1.0.82-android7.apk",
-    "size": 3105184,
-    "sha256": "15f45a567a609366c6a7bd402ad428e54fd7b607ff462668cdcd695db152b637"
+    "name": "hongguotv-kotlin-1.0.83-android7.apk",
+    "size": 3105671,
+    "sha256": "bfd67ac4a915dc28531fdc5b01bdc287bc869d24bb7c539ffe6e306b5639d546"
   },
-  "notes": "随心看移到导航中间；我的预约拆分为已上线、待上线两个子页"
+  "notes": "设置新增启动默认页，选项读取现有导航 tab，冷启动直接进入所选页"
 }
