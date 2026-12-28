@@ -297,12 +297,14 @@ class MainActivity: Activity() {
     private var quality=""
     private var stallTicks=0
     private var lastStallPos=-1L
+    private var windowUpdating=false
     private val tick=object: Runnable {
         override fun run() {
             if(!foreground || isDestroyed) return
             if(screen=="player") {
                 if(sleepTimer.poll()) stopForSleep()
                 if(::hud.isInitialized && hud.visibility==View.VISIBLE) updatePlaybackText()
+                maybeAdvanceTimelineWindow()
                 maybePrefetch()
                 // 电视固件在 ConcatenatingMediaSource 自动跨段后偶发停在 READY 且缓冲为 0、
                 // 既不报错也不推进；连续 3 秒检测到该状态就重建播放器恢复连播。
@@ -2665,9 +2667,36 @@ class MainActivity: Activity() {
         preparedNext.clear(); prefetchJob?.cancel(true); prefetchJob=null
         closeTransport(prefetchHttp); prefetchHttp=null; prefetchedFor=""
     }
+    // 滚动窗口：只在自动跨段后稳定播放 3 秒才移除已播完的前置片段，
+    // 避开 onPositionDiscontinuity 回调栈里改 timeline 触发的解码卡死。
+    private fun maybeAdvanceTimelineWindow() {
+        val p=player ?: return; val concat=playlist ?: return
+        if(windowUpdating || player!==p || !playbackReady || playError) return
+        if(p.playbackState!=Player.STATE_READY || concat.size<=1 || p.currentMediaItemIndex<=0 || p.currentPosition<3000) return
+        windowUpdating=true
+        concat.removeMediaSource(0)
+        playlistNextKey=""
+        android.util.Log.i("HongguoTV","Timeline window trimmed to ${concat.size} currentIndex=${p.currentMediaItemIndex}")
+        main.post { windowUpdating=false; maybePrefetch() }
+    }
+    private fun appendPrefetchedToTimeline(key:String) {
+        val p=player ?: return; val concat=playlist ?: return; val data=detail ?: return
+        if(concat.size>2 || playlistNextKey==key) return
+        if(player!==p || p.playbackState!=Player.STATE_READY || p.currentMediaItem?.mediaId!=data.episodes[episodeIndex].toString()) return
+        val detached=preparedNext.detach(key) ?: return
+        val id=data.episodes[episodeIndex+1]
+        val refreshUrl: ()->String? = {
+            runCatching { ContentRepository().stream(id.toString(),library.maxQuality,data.contentType,emptyList(),speculative=false).url }.getOrNull()
+        }
+        concat.addMediaSource(ProgressiveMediaSource.Factory { VideoDataSource(detached,refreshUrl) }
+            .createMediaSource(MediaItem.Builder().setMediaId(id.toString()).setUri("hongguotv://episode/$id").setMimeType(MimeTypes.VIDEO_MP4).build()))
+        playlistNextKey=key
+        android.util.Log.i("HongguoTV","Next episode appended to timeline size=${concat.size} episode=${episodeIndex+2}")
+    }
     private fun maybePrefetch() {
         val p=player ?: return; val data=detail ?: return
         if(!foreground || !p.isPlaying || playError || sleepStopped || episodeIndex>=data.episodes.lastIndex) return
+        if((playlist?.size ?: 0)>=2 && playlistNextKey!="") return
         val id=data.episodes[episodeIndex+1]; val quality=library.maxQuality; val key="$id:$quality"; val type=data.contentType
         val ahead=data.episodes.drop(episodeIndex+2).take(2)
         if(preparedNext.isFresh(key) || prefetchJob?.isDone==false) return
@@ -2693,8 +2722,10 @@ class MainActivity: Activity() {
                     // main playback just succeeded on (PlaybackRoutes.shared memory).
                     RemoteVideo(http,source.stream(id,quality,type,ahead,speculative=true)).also { remote=it; it.warm() }
                 }
-                if(preparedNext.complete(ticket,key,prepared)) android.util.Log.i("HongguoTV","Next episode ready for reuse")
-                else android.util.Log.i("HongguoTV","Next episode prepared near end")
+                if(preparedNext.complete(ticket,key,prepared)) {
+                    android.util.Log.i("HongguoTV","Next episode ready for reuse")
+                    main.post { appendPrefetchedToTimeline(key) }
+                } else android.util.Log.i("HongguoTV","Next episode prepared near end")
             } catch(e: Exception) { remote?.close(); android.util.Log.i("HongguoTV","Next episode prefetch failed ${e.javaClass.simpleName}") }
         }
     }
