@@ -11,6 +11,7 @@ android {
         applicationId = "com.hongguotv.nativeapp"
         minSdk = 24
         targetSdk = 34
+        // versionName defaults to version.properties; HONGGUOTV_VERSION_NAME overrides it (CI auto-bump).
         // versionCode derived from versionName (major*10000 + minor*100 + patch, e.g. 1.0.9 -> 10009).
         // It used to be a fixed 999 so any two builds could replace each other in both directions,
         // but TV launchers (Dangbei) cache the app icon and only refresh it when versionCode changes,
@@ -18,7 +19,11 @@ android {
         // v1.0.8: icon fine inside the APK, never picked up by the launcher). Increasing codes mean
         // Android now rejects downgrade installs (use `adb install -d` or uninstall to go back);
         // the in-app updater still decides "newer" by versionName comparison, not by code.
-        val name = System.getenv("HONGGUOTV_VERSION_NAME") ?: "1.0.0"
+        val versionProps = Properties().apply {
+            val file = rootProject.file("version.properties")
+            if (file.exists()) file.inputStream().use { load(it) }
+        }
+        val name = System.getenv("HONGGUOTV_VERSION_NAME") ?: versionProps.getProperty("versionName", "1.0.0")
         fun leadingInt(part: String?) = part?.takeWhile { it.isDigit() }?.toIntOrNull() ?: 0
         val parts = name.split('.')
         versionCode = leadingInt(parts.getOrNull(0)) * 10000 + leadingInt(parts.getOrNull(1)) * 100 + leadingInt(parts.getOrNull(2))

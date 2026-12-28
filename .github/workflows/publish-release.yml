@@ -1,0 +1,158 @@
+name: 自动发布电视更新包
+
+on:
+  push:
+    branches: [develope]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '指定版本号（留空则自动取 version.properties 或递增）'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      HONGGUOTV_KEY_ALIAS: ${{ secrets.HONGGUOTV_KEY_ALIAS || 'hongguo' }}
+      HONGGUOTV_STORE_PASSWORD: ${{ secrets.HONGGUOTV_STORE_PASSWORD }}
+      HONGGUOTV_KEY_PASSWORD: ${{ secrets.HONGGUOTV_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 确保 Android SDK 35 可用
+        run: |
+          set -euo pipefail
+          if [ ! -d "$ANDROID_HOME/platforms/android-35" ]; then
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            [ -f "$SDKMANAGER" ] || SDKMANAGER="$ANDROID_HOME/tools/bin/sdkmanager"
+            yes | "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+          fi
+
+      - name: 准备签名密钥并确定版本号
+        id: version
+        env:
+          KEYSTORE_BASE64: ${{ secrets.HONGGUOTV_KEYSTORE_B64 }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::缺少仓库 Secret HONGGUOTV_KEYSTORE_B64，无法签名发布"
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/hongguo-release.jks"
+          echo "HONGGUOTV_KEYSTORE=$RUNNER_TEMP/hongguo-release.jks" >> "$GITHUB_ENV"
+
+          LAST=""
+          if git fetch -q origin release; then
+            LAST=$(git show FETCH_HEAD:update.json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("versionName",""))' || true)
+          fi
+          FILE_VERSION=$(python3 -c '
+          import pathlib
+          text = pathlib.Path("version.properties").read_text() if pathlib.Path("version.properties").exists() else ""
+          for line in text.splitlines():
+              if line.strip().startswith("versionName="):
+                  print(line.split("=", 1)[1].strip())
+                  break
+          ')
+          VERSION=$(python3 - "$LAST" "$FILE_VERSION" "${INPUT_VERSION:-}" <<'PY'
+          import sys
+          def key(v):
+              try: return tuple(int(x) for x in v.split("."))
+              except Exception: return (0, 0, 0)
+          last, file_v, input_v = sys.argv[1:4]
+          if input_v:
+              chosen = input_v
+          elif key(file_v) > key(last):
+              chosen = file_v
+          elif last:
+              major, minor, patch = key(last)
+              chosen = f"{major}.{minor}.{patch + 1}"
+          else:
+              chosen = file_v or "1.0.0"
+          print(chosen if key(chosen) > key(last) else "")
+          PY
+          )
+          if [ -z "$VERSION" ]; then
+            echo "版本未升级（上次发布 $LAST），跳过发布"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "上次发布：$LAST；本次发布：$VERSION"
+          echo "PUBLISH_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: 核心测试与 release 构建
+        if: steps.version.outputs.skip != 'true'
+        env:
+          HONGGUOTV_VERSION_NAME: ${{ env.PUBLISH_VERSION }}
+        run: bash ./gradlew :core:test :app:assembleRelease --no-daemon --console=plain
+
+      - name: 校验签名并发布到 release 分支
+        if: steps.version.outputs.skip != 'true'
+        env:
+          PUBLISH_VERSION: ${{ env.PUBLISH_VERSION }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message || github.event.inputs.version || '手动触发发布' }}
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          TMP="$(mktemp -d)"
+          NAME="hongguotv-kotlin-${PUBLISH_VERSION}-android7.apk"
+          cp "$APK" "$TMP/$NAME"
+
+          BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)"
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$TMP/$NAME" | head -4
+          "$BUILD_TOOLS/aapt" dump badging "$TMP/$NAME" | grep -E '^package:' | head -1
+
+          IFS=. read -r MAJOR MINOR PATCH <<< "$PUBLISH_VERSION"
+          CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          SHA="$(sha256sum "$TMP/$NAME" | awk '{print $1}')"
+          SIZE="$(stat -c %s "$TMP/$NAME")"
+
+          python3 - "$TMP/update.json" "$PUBLISH_VERSION" "$CODE" "$NAME" "$SIZE" "$SHA" "$COMMIT_MESSAGE" <<'PY'
+          import json, sys
+          path, version, code, name, size, sha, notes = sys.argv[1:8]
+          data = {
+              "schema": 1,
+              "packageName": "com.hongguotv.nativeapp",
+              "versionCode": int(code),
+              "versionName": version,
+              "minSdk": 24,
+              "tag": f"kotlin-v{version}",
+              "sourceCommit": __import__("os").environ.get("GITHUB_SHA", ""),
+              "apk": {"name": name, "size": int(size), "sha256": sha},
+              "notes": notes.strip().splitlines()[0] if notes.strip() else "自有发布通道自动发布",
+          }
+          with open(path, "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+          (cd "$TMP" && sha256sum "$NAME" update.json > SHA256SUMS)
+
+          export GIT_INDEX_FILE="$TMP/release.index"
+          (cd "$TMP" && git --work-tree="$TMP" add -f "$NAME" update.json SHA256SUMS)
+          TREE="$(git write-tree)"
+          git fetch -q origin release
+          PARENT="$(git rev-parse -q --verify FETCH_HEAD^{commit} || true)"
+          if [ -n "$PARENT" ]; then
+            COMMIT_SHA="$(git commit-tree "$TREE" -p "$PARENT" -m "发布红果TV ${PUBLISH_VERSION} 到自有电视更新通道")"
+          else
+            COMMIT_SHA="$(git commit-tree "$TREE" -m "发布红果TV ${PUBLISH_VERSION} 到自有电视更新通道")"
+          fi
+          git push origin "${COMMIT_SHA}:refs/heads/release"
+          echo "已发布：$PUBLISH_VERSION（versionCode=$CODE，sha256=$SHA）"
