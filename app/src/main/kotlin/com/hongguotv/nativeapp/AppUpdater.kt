@@ -43,8 +43,6 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
     val showing get() = dialog?.isShowing == true
     private var statusView: TextView? = null
     private var anchor: View? = null
-    /** Optional extra action shown at the bottom of the update dialog (e.g. feedback / WeChat QR). */
-    var extraAction: Pair<String, () -> Unit>? = null
     private var status = "当前版本 ${BuildConfig.VERSION_NAME}"
     private var retryAfter = 0L
     /** VersionName of the update already prompted this session (versionCode now
@@ -128,11 +126,8 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
             text = "只在应用前台浏览时检查，播放中不打扰。下载后需确认系统安装，收藏与观看记录保留。"; textSize = 13f; setTextColor(TvStyle.muted)
             setPadding(0, (8*dp).toInt(), 0, (8*dp).toInt())
         })
-        // Feedback entry rides the dialog's own button row: neutral=feedback, negative=稍后, positive=检查更新.
-        val feedback = extraAction
         val next = AlertDialog.Builder(activity).setTitle("版本与更新 · ${BuildConfig.VERSION_NAME}").setView(ScrollView(activity).apply { addView(body) })
             .setNegativeButton("稍后", null).setPositiveButton("检查更新", null)
-            .apply { feedback?.let { setNeutralButton(it.first, null) } }
             .create()
         dialog = next
         next.setOnDismissListener {
@@ -145,8 +140,6 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
             available?.let { preferences.edit().putString("deferred_name", it.versionName).putLong("deferred_until", System.currentTimeMillis()+24*60*60*1000L).apply() }
             next.dismiss()
         }
-        // Neutral (feedback) keeps the dialog open so the QR popup stacks on top of it.
-        feedback?.let { next.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { _ -> it.second() } }
         renderActions()
         next.getButton(AlertDialog.BUTTON_POSITIVE).post { if (dialog === next) next.getButton(AlertDialog.BUTTON_POSITIVE).requestFocus() }
     }

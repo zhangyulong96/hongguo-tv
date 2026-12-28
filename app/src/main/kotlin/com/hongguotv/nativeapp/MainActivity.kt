@@ -374,7 +374,6 @@ class MainActivity: Activity() {
         // local shelves; TV-side favorite toggles mirror to the account immediately.
         cloudAccount.onHistoryChanged={ refreshLibraryCards("",false); notifyNewlyOnline() }
         updater=AppUpdater(this) { foreground && library.isLoaded && screen=="catalog" && !tvTools.showing && !cloudAccount.showing }
-        updater.extraAction="交流反馈 · 加作者微信" to { showWechatDialog(null) }
         connectivity=getSystemService(ConnectivityManager::class.java)
         runCatching { connectivity.registerDefaultNetworkCallback(networkCallback); networkRegistered=true }
         favoriteMonitor=FavoriteMonitor(library,repository) { refreshFavoriteLabels() }
@@ -1630,9 +1629,9 @@ class MainActivity: Activity() {
             library.unhideAll(); hidden.text="恢复隐藏推荐  ·  0 部"; Toast.makeText(this,"热门推荐已恢复",Toast.LENGTH_SHORT).show()
         }
         lateinit var updates: TextView
-        updates=setting(device,"版本与更新  ·  ${BuildConfig.VERSION_NAME}") { showUpdateWithFeedback(updates) }
+        updates=setting(device,"版本与更新  ·  ${BuildConfig.VERSION_NAME}") { updater.show(updates) }
         val license=setting(device,"开源许可") {
-            AlertDialog.Builder(this).setTitle("开源许可").setMessage("红果TV以 GPL-3.0 发布。\n派生自 N3urda/hongguoTV（GPL-3.0），接口链路参考 HongguoTV-Phone-TV-NoAds（Kotlin 重写），内容协议与加密处理移植自 drpys（22261ad）。\nAndroidX Media3 / OkHttp：Apache-2.0\nKotlin：Apache-2.0\nBouncy Castle：MIT\n完整源码和许可证见 GitHub：fyworld/hongguoTV。").setPositiveButton("关闭",null).show()
+            AlertDialog.Builder(this).setTitle("开源许可").setMessage("红果TV以 GPL-3.0 发布。\n派生自 N3urda/hongguoTV（GPL-3.0），接口链路参考 HongguoTV-Phone-TV-NoAds（Kotlin 重写），内容协议与加密处理移植自 drpys（22261ad）。\nAndroidX Media3 / OkHttp：Apache-2.0\nKotlin：Apache-2.0\nBouncy Castle：MIT\n完整源码和许可证见本仓库。").setPositiveButton("关闭",null).show()
         }
         val left=listOf(visualThemeButton,qualityButton,defaultSpeed,frame,decoderModeButton,autoNextButton,randomAutoplayButton,danmakuButton,danmakuStyleButton); val right=listOf(startTab,account,backup,hidden,updates,license)
         listOf(left,right).forEach { items -> items.forEachIndexed { index,view ->
@@ -1698,31 +1697,6 @@ class MainActivity: Activity() {
         return true
     }
 
-    /** Update dialog with the merged feedback entry (WeChat QR). */
-    private fun showUpdateWithFeedback(anchor: View?) {
-        updater.extraAction="交流反馈 · 加作者微信" to { showWechatDialog(anchor) }
-        updater.show(anchor)
-    }
-
-    /** WeChat contact QR: scan to add the author as friend, remark "红果TV". */
-    private fun showWechatDialog(anchor: View?) {
-        val dp=resources.displayMetrics.density
-        val body=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; gravity=Gravity.CENTER_HORIZONTAL; setPadding(dp(16),dp(12),dp(16),dp(8)) }
-        body.addView(ImageView(this).apply {
-            setImageResource(com.hongguotv.nativeapp.R.drawable.wechat_qr)
-            scaleType=ImageView.ScaleType.FIT_CENTER
-            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            adjustViewBounds=true
-        },LinearLayout.LayoutParams(dp(230),dp(230)))
-        body.addView(text("扫码加作者微信",16f).apply { gravity=Gravity.CENTER; setTypeface(null,Typeface.BOLD); setPadding(0,dp(10),0,dp(2)) })
-        body.addView(text("添加时请备注：红果TV",14f,accent).apply { gravity=Gravity.CENTER; setPadding(0,0,0,dp(4)) })
-        body.addView(text("可反馈问题、提功能建议",13f,muted).apply { gravity=Gravity.CENTER })
-        AlertDialog.Builder(this).setTitle("交流反馈").setView(ScrollView(this).apply { addView(body) })
-            .setNegativeButton("关闭",null).create().apply {
-                setOnShowListener { getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus() }
-                show()
-            }
-    }
     // ---------- TV letter keyboard search (phone-version TelevisionSearchDialog port) ----------
 
     /**
