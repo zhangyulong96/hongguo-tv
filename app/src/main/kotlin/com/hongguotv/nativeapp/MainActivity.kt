@@ -80,8 +80,12 @@ class MainActivity: Activity() {
     /** Refresh button + status line for the global short/comic drama tabs. */
     private var tabRefresh: View?=null
     private var tabSubtitle: TextView?=null
-    /** Reservation tab (8) status line: re-rendered in place when the refresh lands. */
+    /** Reservation tab (9) status line: re-rendered in place when the refresh lands. */
     private var tabStatus: TextView?=null
+    /** 我的预约子 tab：0=已上线，1=待上线；焦点落上即切换，无需按 OK。 */
+    private var reservationSection=0
+    private val reservationSectionButtons=mutableListOf<TextView>()
+    private var reservationFocusSection: Int?=null
     /** Theme sub-category bar for the short/comic tabs: "" = 全部 (default feed). */
     private var themeSlug=""
     private val themeButtons=mutableMapOf<String,View>()
@@ -236,7 +240,7 @@ class MainActivity: Activity() {
         requestTab==1 -> if(themeSlug.isBlank()) "short" else "theme:short:${themeSlug}"
         requestTab==2 -> if(themeSlug.isBlank()) "comic" else "theme:comic:${themeSlug}"
         requestTab==3 -> if(themeSlug.isBlank()) "ai" else "theme:ai:${themeSlug}"
-        requestTab==5 -> "rank:${(board ?: library.rankBoard).storedValue}"
+        requestTab==6 -> "rank:${(board ?: library.rankBoard).storedValue}"
         else -> null
     }
     private fun catalogCacheKey(): String?=if(collection!=null) null else cacheKeyFor(tab)
@@ -487,20 +491,33 @@ class MainActivity: Activity() {
         if(!rebuildingGrid && rankButtons[board]?.hasFocus()==true) {
             library.rankBoard=board
             rankFocusBoard=board
-            tabState.remove(5); tabFocus.remove(5)
+            tabState.remove(6); tabFocus.remove(6)
             page=1; catalog=emptyList(); hasMore=false; ranking=null; catalogFocus=""
-            main.post { if(tab==5 && library.rankBoard==board && screen=="catalog") showCatalog(load=true,focusType=true) }
+            main.post { if(tab==6 && library.rankBoard==board && screen=="catalog") showCatalog(load=true,focusType=true) }
             return
         }
         library.rankBoard=board
         rankFocusBoard=board
-        tabState.remove(5); tabFocus.remove(5)
+        tabState.remove(6); tabFocus.remove(6)
         rebuildingGrid=true
         try {
             releaseCatalogViews()
             page=1; catalog=emptyList(); hasMore=false; ranking=null; catalogFocus=""
             showCatalog(load=true)
         } finally { rebuildingGrid=false }
+    }
+    private fun switchReservationSection(section: Int) {
+        if(section==reservationSection || tab!=9) return
+        // Same deferred rebuild as the rank board bar: let focus land on the new
+        // sub-tab button first, then restore focus there via reservationFocusSection.
+        if(!rebuildingGrid && reservationSectionButtons.getOrNull(section)?.hasFocus()==true) {
+            reservationSection=section; reservationFocusSection=section; catalogFocus=""
+            main.post { if(tab==9 && reservationSection==section && screen=="catalog") showCatalog() }
+            return
+        }
+        reservationSection=section; reservationFocusSection=section; catalogFocus=""
+        rebuildingGrid=true
+        try { releaseCatalogViews(); showCatalog() } finally { rebuildingGrid=false }
     }
     private fun switchTab(next: Int) {
         if(next==tab) return
@@ -512,7 +529,7 @@ class MainActivity: Activity() {
         if(next==1 || next==2 || next==3) themeSlug=tabTheme[next].orEmpty()
         // Entering the search tab always starts fresh: keep history, drop query and results.
         if(next==4) { tvQuery=""; tvSuggests=emptyList(); tvResultQuery=""; catalog=emptyList(); hasMore=false; query="" }
-        if(next==9) { page=1; catalog=emptyList(); hasMore=false; randomItems=emptyList(); catalogFocus="" }
+        if(next==5) { page=1; catalog=emptyList(); hasMore=false; randomItems=emptyList(); catalogFocus="" }
         // Focus arrived on another nav button (D-pad left/right): the page switches under
         // it, focus stays on that nav button. focusNav keeps the grid from stealing focus.
         if(navSwitchFocus) { navSwitchFocus=false; showCatalog(load=(next!=4 && catalog.isEmpty() && !localCatalog()),focusNav=true) }
@@ -528,7 +545,7 @@ class MainActivity: Activity() {
         collectionReturn=CatalogState(page,catalog,hasMore,ranking); collectionFocus=catalogFocus
         collection=kind; page=1; catalogFocus=""; showCatalog()
     }
-    private fun localCatalog()=tab==6 || tab==7 || tab==8 || collection!=null
+    private fun localCatalog()=tab==7 || tab==8 || tab==9 || collection!=null
     private fun randomPool(): List<Series> {
         if(!library.isLoaded) return emptyList()
         val hidden=library.hidden()
@@ -543,7 +560,7 @@ class MainActivity: Activity() {
         work({ repository.home(1,ContentType.SHORT) }, { result ->
             randomLoading=false
             library.cacheHome(ContentType.SHORT,result.items,result.hasMore)
-            if(tab==9 && screen=="catalog") { refreshRandomBatch(); showCatalog() }
+            if(tab==5 && screen=="catalog") { refreshRandomBatch(); showCatalog() }
         }, { randomLoading=false })
     }
     private fun refreshRandomBatch() {
@@ -557,7 +574,7 @@ class MainActivity: Activity() {
     private fun reservationStatusLine(): String = cloudAccount.reservationsSummary()
     /** 预约剧上线后进入「我的预约」时提示一次，不影响正在播放或浏览其他页。 */
     private fun notifyNewlyOnline() {
-        if(tab!=8 || screen!="catalog") return
+        if(tab!=9 || screen!="catalog") return
         val count=cloudAccount.consumeNewlyOnlineCount()
         if(count>0) android.widget.Toast.makeText(this,"有 $count 部预约已上线，可在「已上线」分区观看",android.widget.Toast.LENGTH_LONG).show()
     }
@@ -565,13 +582,13 @@ class MainActivity: Activity() {
         "later" -> library.later()
         "updates" -> library.favorites().filter { (library.favoriteUpdate(it.id)?.added ?: 0)>0 }
         "resume" -> library.history().filterNot { library.watched(it.series.id) }.map { it.series }
-        else -> if(tab==6) library.favorites() else if(tab==8) cloudAccount.reservationsAllSeries() else library.history().map { it.series }
+        else -> if(tab==7) library.favorites() else if(tab==9) cloudAccount.reservationsAllSeries() else library.history().map { it.series }
     }
     private fun showCatalog(load: Boolean=false,focusNav: Boolean=false,focusType: Boolean=false) {
         notifyNewlyOnline()
         initialCatalogPending=false; restoreStoppedPage=false; pendingDetail=null
         var fetch=load
-        if(tab==9 && collection==null) {
+        if(tab==5 && collection==null) {
             fetch=false
             if(randomItems.isEmpty()) refreshRandomBatch()
             else { catalog=randomItems; hasMore=false; ranking=null }
@@ -614,15 +631,15 @@ class MainActivity: Activity() {
         // inside); entering either local shelf (favorites/history/reservations) re-syncs
         // the account when the last pull is stale: phone-side favorites/watch progress
         // made after login arrive here, keeping the shelves genuinely two-way.
-        if(tab==8) cloudAccount.refreshReservationsUpcoming()
-        if(tab==6 || tab==7 || tab==8) cloudAccount.syncIfStale()
+        if(tab==9) cloudAccount.refreshReservationsUpcoming()
+        if(tab==7 || tab==8 || tab==9) cloudAccount.syncIfStale()
         if(foreground && library.isLoaded && !favoriteMonitor.running) main.post { if(foreground && screen=="catalog") favoriteMonitor.check() }
         val top=row().apply { setPadding(0,0,0,dp(8)) }
         val brand=row()
         brand.addView(ImageView(this).apply { setImageResource(com.hongguotv.nativeapp.R.drawable.app_logo_transparent) },lp(dp(28),dp(28)).apply { rightMargin=dp(9) })
         brand.addView(text("红果",22f).apply { typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL) })
         top.addView(brand,lp(dp(120),dp(44)))
-        listOf("首页","短剧","漫剧","AI剧","搜索","排行榜","收藏","最近观看","我的预约","随心看","设置").forEachIndexed { index,label ->
+        listOf("首页","短剧","漫剧","AI剧","搜索","随心看","排行榜","收藏","最近观看","我的预约","设置").forEachIndexed { index,label ->
             val item=addButton(top,label,index==tab) { switchTab(index) }
             fun paint(focused: Boolean) {
                 item.setTextColor(if(focused) bg else if(index==tab) accent else muted)
@@ -716,7 +733,7 @@ class MainActivity: Activity() {
             // Returning from a detail page lands on the top nav "搜索" tab in the fresh three-column layout.
             if(focusNav) nav[tab].requestFocus()
             return
-        } else if(tab==5) {
+        } else if(tab==6) {
             val boards=row().apply { setPadding(0,dp(8),0,dp(6)) }
             boards.addView(text("片库",12f,muted),lp(dp(42),-2))
             val current=library.rankBoard
@@ -751,10 +768,10 @@ class MainActivity: Activity() {
             container.addView(rankSubtitle)
             nav.forEach { it.nextFocusDownId=rankButtons[current]?.id ?: rankRefresh!!.id }
             rankButtons.values.forEach { it.nextFocusDownId=rankRefresh!!.id }
-        } else if(tab>5) {
+        } else if(tab==5 || tab>6) {
             val heading=row().apply { setPadding(0,dp(14),0,dp(6)) }
-            heading.addView(text(when(tab) { 6 -> "我的收藏"; 7 -> "接着上次看"; 8 -> "我的预约"; 9 -> "随心看"; else -> "接着上次看" },25f).apply { setTypeface(null,Typeface.BOLD) },lp(0,-2).apply { weight=1f })
-            if(tab==6) {
+            heading.addView(text(when(tab) { 7 -> "我的收藏"; 8 -> "接着上次看"; 9 -> "我的预约"; 5 -> "随心看"; else -> "接着上次看" },25f).apply { setTypeface(null,Typeface.BOLD) },lp(0,-2).apply { weight=1f })
+            if(tab==7) {
                 favoriteCheck=addButton(heading,"检查更新") { favoriteMonitor.check(force=true) }.apply { nextFocusUpId=nav[tab].id }
                 if(library.favorites().isNotEmpty()) {
                     historyManage=addButton(heading,"管理收藏") {
@@ -767,7 +784,7 @@ class MainActivity: Activity() {
                     }.apply { nextFocusUpId=nav[tab].id }
                 }
             }
-            if(tab==7 && library.history().isNotEmpty()) {
+            if(tab==8 && library.history().isNotEmpty()) {
                 historyManage=addButton(heading,"管理记录") {
                     val rows=library.history()
                     tvTools.choose("选择要管理的观看记录",rows.map { it.series.title },historyManage,{ index -> manageHistory(rows[index].series,historyManage) },"清空记录") {
@@ -778,7 +795,7 @@ class MainActivity: Activity() {
                     }
                 }.apply { nextFocusUpId=nav[tab].id }
             }
-            if(tab==8) {
+            if(tab==9) {
                 // Refresh only re-pulls the phone's list; the async result arrives through
                 // onHistoryChanged → refreshLibraryCards, which rebuilds the grid in place.
                 // A full showCatalog() here would destroy this focused button mid-click,
@@ -789,16 +806,39 @@ class MainActivity: Activity() {
                     cloudAccount.refreshReservationsNow()
                 }.apply { nextFocusUpId=nav[tab].id }
             }
-            if(tab==9) {
+            if(tab==5) {
                 tabRefresh=addButton(heading,"换一批") {
                     randomFocusRefresh=true; refreshRandomBatch(); showCatalog()
                 }.apply { nextFocusUpId=nav[tab].id }
             }
             container.addView(heading)
-            if(tab==6) {
+            if(tab==7) {
                 favoriteStatus=text(favoriteMonitor.status,13f,muted).apply { setPadding(0,0,0,dp(6)) }; container.addView(favoriteStatus)
             }
-            if(tab==8) {
+            if(tab==9) {
+                val sectionBar=row().apply { setPadding(0,dp(2),0,dp(2)) }
+                reservationSectionButtons.clear()
+                val labels=listOf("已上线 (${cloudAccount.reservationsOnlineSeries().size})","待上线 (${cloudAccount.reservationsUpcomingSeries().size})")
+                labels.forEachIndexed { idx,label ->
+                    val btn=addButton(sectionBar,label,reservationSection==idx) { switchReservationSection(idx) }.apply {
+                        isSelected=reservationSection==idx; nextFocusUpId=nav[tab].id
+                        fun paint(focused: Boolean) { background=rounded(if(focused) TvStyle.raised else if(isSelected) Color.rgb(61,39,34) else surface,if(focused) white else Color.TRANSPARENT) }
+                        paint(false)
+                        setOnFocusChangeListener { _,focused ->
+                            paint(focused)
+                            if(focused) {
+                                selectionPreview?.blank()
+                                if(reservationSection!=idx && !rebuildingGrid) switchReservationSection(idx)
+                            }
+                        }
+                    }
+                    reservationSectionButtons.add(btn)
+                }
+                reservationSectionButtons[0].nextFocusLeftId=reservationSectionButtons[1].id
+                reservationSectionButtons[0].nextFocusRightId=reservationSectionButtons[1].id
+                reservationSectionButtons[1].nextFocusLeftId=reservationSectionButtons[0].id
+                reservationSectionButtons[1].nextFocusRightId=reservationSectionButtons[0].id
+                container.addView(sectionBar)
                 tabStatus=text(reservationStatusLine(),13f,muted).apply { setPadding(0,0,0,dp(6)) }; container.addView(tabStatus)
             }
         }
@@ -835,7 +875,7 @@ class MainActivity: Activity() {
                         else Triple(CatalogPage(emptyList(),false), repository.home(requestPage,ContentType.COMIC), CatalogPage(emptyList(),false))
                     3 -> if(requestThemeObj!=null) Triple(CatalogPage(emptyList(),false), CatalogPage(emptyList(),false), repository.themeCatalog(ContentType.AI,requestThemeObj,requestPage))
                         else Triple(CatalogPage(emptyList(),false), CatalogPage(emptyList(),false), repository.home(requestPage,ContentType.AI))
-                    5 -> Triple(CatalogPage(emptyList(),false), CatalogPage(emptyList(),false), repository.ranking(requestBoard,requestPage))
+                    6 -> Triple(CatalogPage(emptyList(),false), CatalogPage(emptyList(),false), repository.ranking(requestBoard,requestPage))
                     else -> Triple(repository.search(requestQuery,requestPage,requestType), CatalogPage(emptyList(),false), CatalogPage(emptyList(),false))
                 }
             }, { (shortResult,comicResult,aiResult) ->
@@ -859,7 +899,7 @@ class MainActivity: Activity() {
                         1 -> if(requestThemeObj==null) catalogCache["short"]=System.currentTimeMillis() to CatalogState(requestPage,shortResult.items,shortResult.hasMore,shortResult.ranking)
                         2 -> if(requestThemeObj==null) catalogCache["comic"]=System.currentTimeMillis() to CatalogState(requestPage,comicResult.items,comicResult.hasMore,comicResult.ranking)
                         3 -> if(requestThemeObj==null) catalogCache["ai"]=System.currentTimeMillis() to CatalogState(requestPage,aiResult.items,aiResult.hasMore,aiResult.ranking)
-                        5 -> catalogCache["rank:${requestBoard.storedValue}"]=System.currentTimeMillis() to CatalogState(requestPage,aiResult.items,aiResult.hasMore,aiResult.ranking)
+                        6 -> catalogCache["rank:${requestBoard.storedValue}"]=System.currentTimeMillis() to CatalogState(requestPage,aiResult.items,aiResult.hasMore,aiResult.ranking)
                     }
                     if(requestTab==0) homeFetchedAt=System.currentTimeMillis()
                     when(requestTab) {
@@ -877,7 +917,7 @@ class MainActivity: Activity() {
                         homeScreen?.refresh?.setOnClickListener { showCatalog() }
                     } else showCatalog()
                 } else {
-                    val result=if(requestTab==1) shortResult else if(requestTab==2) comicResult else if(requestTab==3) aiResult else if(requestTab==5) aiResult else shortResult
+                    val result=if(requestTab==1) shortResult else if(requestTab==2) comicResult else if(requestTab==3) aiResult else if(requestTab==6) aiResult else shortResult
                     catalog=result.items; hasMore=result.hasMore; ranking=result.ranking
                     val keepNav=nav.any { it.hasFocus() }; val keepType=rankButtons.values.any { it.hasFocus() } || rankFocusBoard!=null
                     // Theme switch: focus is sitting on a theme button (the bar lives above
@@ -896,7 +936,7 @@ class MainActivity: Activity() {
                     return@work
                 }
                 catalog=emptyList(); hasMore=false; ranking=null
-                if(requestTab==5) rankSubtitle?.text="榜单加载失败" else tabSubtitle?.text="内容加载失败"
+                if(requestTab==6) rankSubtitle?.text="榜单加载失败" else tabSubtitle?.text="内容加载失败"
                 if(problem is SearchSessionExpiredException) {
                     page=1; catalogFocus=""
                     Toast.makeText(this,"搜索结果已过期，已回到第 1 页刷新",Toast.LENGTH_LONG).show()
@@ -920,12 +960,12 @@ class MainActivity: Activity() {
             heading.addView(text(when(collection) { "later" -> "稍后看"; "updates" -> "收藏有更新"; else -> "接着看" },22f))
             body.addView(heading)
         }
-        if(tab==8 && collection==null) {
+        if(tab==9 && collection==null) {
             reservationGrid(body,focusNav,focusType,loading)
             return
         }
         // Infinite grids append pages in place, so their scroll key ignores the page number.
-        catalogPageKey=if(tab==9) "$tab:${randomFeed.batch}" else if(tab==1 || tab==2 || tab==3 || tab==5 || localCatalog()) "$tab:${collection.orEmpty()}:$themeSlug:$query" else "$tab:${collection.orEmpty()}:$page:$query"
+        catalogPageKey=if(tab==5) "$tab:${randomFeed.batch}" else if(tab==1 || tab==2 || tab==3 || tab==6 || localCatalog()) "$tab:${collection.orEmpty()}:$themeSlug:$query" else "$tab:${collection.orEmpty()}:$page:$query"
         val preview=SeriesPreview(this); selectionPreview=preview; body.addView(preview)
         // Collapsible preview everywhere (theme tabs, ranking, favorites, history):
         // the whole bar hides until a card actually takes focus and shows its title.
@@ -933,10 +973,10 @@ class MainActivity: Activity() {
         val scroll=ScrollView(this).apply { isFillViewport=false; isVerticalScrollBarEnabled=false; clipToPadding=false }; catalogScroll=scroll
         val list=column(); scroll.addView(list); body.addView(scroll,lp(-1,0).apply { weight=1f })
         var restoringScroll=true
-        val displayed=if(tab==9) catalog.filterNot { it.id in library.hidden() } else if(localCatalog()) catalog.take(page*pageSize) else if(tab==1 || tab==2 || tab==3 || tab==5) catalog else if(tab==0) catalog.filterNot { it.id in library.hidden() } else catalog.take(30)
+        val displayed=if(tab==5) catalog.filterNot { it.id in library.hidden() } else if(localCatalog()) catalog.take(page*pageSize) else if(tab==1 || tab==2 || tab==3 || tab==6) catalog else if(tab==0) catalog.filterNot { it.id in library.hidden() } else catalog.take(30)
         if(displayed.isEmpty()) {
-            message(list,if(loading) "正在加载推荐…" else when(tab) { 4 -> if(query.isBlank()) "输入关键词，用遥控器确认搜索" else "没有找到相关${library.contentType.label}，换个关键词试试"; 6 -> "在剧集详情中选择收藏，喜欢的剧就会出现在这里"; 7 -> "播放过的剧集会自动保存在这里"; 8 -> if(cloudAccount.signedIn) "手机端暂无预约，在手机红果 App 里预约的剧会出现在这里" else "登录红果账号后，这里会显示手机端的预约"; else -> "本页没有更多内容" })
-            if(tab==9) ensureRandomPool()
+            message(list,if(loading) "正在加载推荐…" else when(tab) { 4 -> if(query.isBlank()) "输入关键词，用遥控器确认搜索" else "没有找到相关${library.contentType.label}，换个关键词试试"; 7 -> "在剧集详情中选择收藏，喜欢的剧就会出现在这里"; 8 -> "播放过的剧集会自动保存在这里"; 9 -> if(cloudAccount.signedIn) "手机端暂无预约，在手机红果 App 里预约的剧会出现在这里" else "登录红果账号后，这里会显示手机端的预约"; else -> "本页没有更多内容" })
+            if(tab==5) ensureRandomPool()
             if(tab==0 && page>1) addButton(list,"上一页") { page--; showCatalog(!localCatalog()) }
             if(tab==0 && hasMore) addButton(list,"下一页") { page++; showCatalog(!localCatalog()) }
             if(themeFocusSlug!=null) { val slug=themeFocusSlug; themeFocusSlug=null; themeButtons[slug]?.requestFocus() ?: nav[tab].requestFocus() }
@@ -947,7 +987,7 @@ class MainActivity: Activity() {
         }
         val cards=mutableListOf<View>(); val count=6; val gap=dp(14); val width=((resources.displayMetrics.widthPixels*.9f-gap*(count-1))/count).toInt()
         // Infinite grids (short/comic/ai/ranking tabs + local lists) append pages as focus reaches the last row.
-        val infiniteScroll=tab==1 || tab==2 || tab==3 || tab==5 || tab==9 || localCatalog()
+        val infiniteScroll=tab==1 || tab==2 || tab==3 || tab==6 || tab==5 || localCatalog()
         val flatIndex=mutableMapOf<View,Int>()
         // Register the grid geometry so loadMore can append rows incrementally (no rebuild).
         if(infiniteScroll) {
@@ -969,9 +1009,9 @@ class MainActivity: Activity() {
             }
         } else {
             val paging=row(); paging.gravity=Gravity.CENTER
-            if(tab<=5 || localCatalog()) {
+            if((tab<=4 || tab==6) || localCatalog()) {
                 val prev=addButton(paging,"上一页") { if(page>1) { page--; catalogFocus=""; showCatalog(!localCatalog()) } }.apply { isEnabled=page>1; isFocusable=page>1; alpha=if(page>1) 1f else .4f }
-                paging.addView(text(if(localCatalog()) "第 $page / ${maxOf(1,(catalog.size+pageSize-1)/pageSize)} 页" else if(tab==5 && ranking!=null) "第 $page / ${ranking!!.totalPages} 页" else "第 $page 页",14f,muted).apply { gravity=Gravity.CENTER },lp(dp(if(tab==5) 135 else 95),dp(44)))
+                paging.addView(text(if(localCatalog()) "第 $page / ${maxOf(1,(catalog.size+pageSize-1)/pageSize)} 页" else if(tab==6 && ranking!=null) "第 $page / ${ranking!!.totalPages} 页" else "第 $page 页",14f,muted).apply { gravity=Gravity.CENTER },lp(dp(if(tab==6) 135 else 95),dp(44)))
                 val next=addButton(paging,"下一页") { if(hasMore) { page++; catalogFocus=""; showCatalog(!localCatalog()) } }.apply { isEnabled=hasMore; isFocusable=hasMore; alpha=if(hasMore) 1f else .4f }
                 list.addView(paging,lp(-1,dp(50)))
                 cards.forEachIndexed { index,card ->
@@ -984,7 +1024,7 @@ class MainActivity: Activity() {
             card.nextFocusRightId=if(index%count==count-1 || index==cards.lastIndex) card.id else cards[index+1].id
             card.nextFocusUpId=if(index<count) (collectionBack?.id ?: themeButtons[themeSlug]?.id ?: tabRefresh?.id ?: rankRefresh?.id ?: favoriteCheck?.id ?: historyManage?.id ?: nav[tab].id) else cards[index-count].id
         }
-        nav.forEach { it.nextFocusDownId=if(infiniteScroll && tab!=5) (themeButtons[themeSlug]?.id ?: cards.first().id) else tabRefresh?.id ?: rankButtons[library.rankBoard]?.id ?: rankRefresh?.id ?: favoriteCheck?.id ?: historyManage?.id ?: cards.first().id }
+        nav.forEach { it.nextFocusDownId=if(infiniteScroll && tab!=6) (themeButtons[themeSlug]?.id ?: cards.first().id) else tabRefresh?.id ?: rankButtons[library.rankBoard]?.id ?: rankRefresh?.id ?: favoriteCheck?.id ?: historyManage?.id ?: cards.first().id }
         themeButtons.values.forEach { it.nextFocusDownId=cards.first().id }
         rankButtons.values.forEach { it.nextFocusDownId=rankRefresh?.id ?: cards.first().id }
         rankRefresh?.nextFocusDownId=cards.first().id
@@ -1005,7 +1045,7 @@ class MainActivity: Activity() {
             // resting on 我的预约 while its async data lands) or a heading button
             // (刷新预约/管理记录/检查更新). Keep it there; an async data landing must
             // never move the user's focus.
-            nav.any { it.hasFocus() } || tabRefresh?.hasFocus()==true || historyManage?.hasFocus()==true || favoriteCheck?.hasFocus()==true -> Unit
+            nav.any { it.hasFocus() } || tabRefresh?.hasFocus()==true || historyManage?.hasFocus()==true || favoriteCheck?.hasFocus()==true || reservationSectionButtons.any { it.hasFocus() } -> Unit
             focusNav -> nav[tab].requestFocus()
             (tab==1 || tab==2 || tab==3) && catalogFocus.isBlank() -> nav[tab].requestFocus()
             else -> cards[displayed.indexOfFirst { it.id==catalogFocus }.coerceAtLeast(0)].requestFocus()
@@ -1035,9 +1075,9 @@ class MainActivity: Activity() {
             }
         }
     }
-    /** 我的预约：已上线（可播放）与未上线（待上线）分区展示，各自独立成行与焦点导航。 */
+    /** 我的预约：按子 tab 只展示「已上线」或「待上线」一个分区，独立滚动与焦点导航。 */
     private fun reservationGrid(body: LinearLayout,focusNav: Boolean,focusType: Boolean,loading: Boolean) {
-        catalogPageKey="8::$themeSlug:$query"
+        catalogPageKey="9:$reservationSection"
         val preview=SeriesPreview(this); selectionPreview=preview; body.addView(preview)
         preview.collapsible=true; if(catalogFocus.isBlank()) preview.blank()
         val scroll=ScrollView(this).apply { isFillViewport=false; isVerticalScrollBarEnabled=false; clipToPadding=false }; catalogScroll=scroll
@@ -1047,39 +1087,35 @@ class MainActivity: Activity() {
         val count=6; val gap=dp(14); val width=((resources.displayMetrics.widthPixels*.9f-gap*(count-1))/count).toInt()
         gridList=list; gridScroll=scroll; gridCards=cards; gridFlatIndex=flatIndex
         gridCount=count; gridWidth=width; gridLoadingRow=null
-        val sections=listOf(
-            "已上线 · 可播放" to cloudAccount.reservationsOnlineSeries(),
-            "未上线 · 待上线" to cloudAccount.reservationsUpcomingSeries()
-        )
-        sections.forEachIndexed { sectionIndex,(label,items) ->
-            list.addView(row().apply {
-                setPadding(0,dp(14),0,dp(8))
-                addView(text("$label  (${items.size})",20f,if(sectionIndex==0) accent else bg).apply { setTypeface(null,Typeface.BOLD) })
-            })
-            if(items.isEmpty()) {
-                message(list,if(loading) "正在读取预约…" else if(!cloudAccount.signedIn) "登录红果账号后，这里会显示手机端的预约"
-                else if(sectionIndex==0) "暂无已上线的预约，手机端预约的剧上线后会出现在这里"
-                else "暂无未上线的预约")
-            } else items.chunked(count).forEach { rowItems ->
-                val before=cards.size
-                val line=buildCardRow(rowItems,cards,flatIndex,count,width,gap,scroll,list,preview,false,{ restoringScroll })
-                list.addView(line,lp(-1,-2).apply { bottomMargin=dp(10) })
-                rows+=cards.drop(before)
-            }
+        val items=if(reservationSection==0) cloudAccount.reservationsOnlineSeries() else cloudAccount.reservationsUpcomingSeries()
+        if(items.isEmpty()) {
+            message(list,if(loading) "正在读取预约…" else if(!cloudAccount.signedIn) "登录红果账号后，这里会显示手机端的预约"
+            else if(reservationSection==0) "暂无已上线的预约，手机端预约的剧上线后会出现在这里"
+            else "暂无待上线的预约")
+        } else items.chunked(count).forEach { rowItems ->
+            val before=cards.size
+            val line=buildCardRow(rowItems,cards,flatIndex,count,width,gap,scroll,list,preview,false,{ restoringScroll })
+            list.addView(line,lp(-1,-2).apply { bottomMargin=dp(10) })
+            rows+=cards.drop(before)
         }
         rows.forEachIndexed { r,rowCards ->
             rowCards.forEachIndexed { c,card ->
                 card.nextFocusLeftId=if(c==0) card.id else rowCards[c-1].id
                 card.nextFocusRightId=if(c==rowCards.lastIndex) card.id else rowCards[c+1].id
                 card.nextFocusUpId=if(r>0) rows[r-1].getOrNull(c)?.id ?: rows[r-1].first().id
-                    else tabRefresh?.id ?: nav[tab].id
+                    else tabRefresh?.id ?: reservationSectionButtons.getOrNull(reservationSection)?.id ?: nav[tab].id
                 card.nextFocusDownId=if(r<rows.lastIndex) rows[r+1].getOrNull(c)?.id ?: rows[r+1].first().id else card.id
             }
         }
-        nav.forEach { it.nextFocusDownId=tabRefresh?.id ?: rows.firstOrNull()?.first()?.id ?: nav[tab].id }
-        tabRefresh?.nextFocusDownId=rows.firstOrNull()?.first()?.id ?: nav[tab].id
+        nav.forEach { it.nextFocusDownId=reservationSectionButtons.getOrNull(reservationSection)?.id ?: tabRefresh?.id ?: nav[tab].id }
+        reservationSectionButtons.forEach { it.nextFocusDownId=tabRefresh?.id ?: rows.firstOrNull()?.first()?.id ?: nav[tab].id }
+        tabRefresh?.nextFocusDownId=rows.firstOrNull()?.first()?.id ?: reservationSectionButtons.getOrNull(reservationSection)?.id ?: nav[tab].id
         when {
-            nav.any { it.hasFocus() } || tabRefresh?.hasFocus()==true -> Unit
+            reservationFocusSection!=null -> {
+                val section=reservationFocusSection!!; reservationFocusSection=null
+                reservationSectionButtons.getOrNull(section)?.requestFocus() ?: nav[tab].requestFocus()
+            }
+            nav.any { it.hasFocus() } || tabRefresh?.hasFocus()==true || reservationSectionButtons.any { it.hasFocus() } -> Unit
             focusNav -> nav[tab].requestFocus()
             else -> {
                 val target=cards.firstOrNull { (it as? LinearLayout)?.tag==catalogFocus } ?: rows.firstOrNull()?.firstOrNull()
@@ -1128,22 +1164,22 @@ class MainActivity: Activity() {
         val card=column(); card.setPadding(dp(4),dp(4),dp(4),dp(9)); focusStyle(card); card.contentDescription=item.title; card.tag=item.id; catalogCards[item.id]=card
         // Ranking (tab 5) and comic (tab 2) pages carry heat metadata in
         // ranking.positions; no rank badge is drawn on the artwork.
-        val position=if(tab==5 || tab==2) ranking?.positions?.get(item.id) else null
+        val position=if(tab==6 || tab==2) ranking?.positions?.get(item.id) else null
         val artwork=FrameLayout(this); card.addView(artwork,lp(-1,((width-dp(8))/TvStyle.POSTER_ASPECT).toInt()))
         val image=ImageView(this).apply { scaleType=ImageView.ScaleType.FIT_CENTER; importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO }; artwork.addView(image,FrameLayout.LayoutParams(-1,-1)); loadCover(image,item.cover); cardImages[item.id]=image to item.cover
         card.addView(text(item.title,14f).apply { maxLines=2; minLines=2; ellipsize=TextUtils.TruncateAt.END; setPadding(dp(3),dp(7),dp(3),0) },lp(-1,-2).apply { weight=1f })
-        val progress=if(tab==7 || collection=="resume") library.progress(item.id) else null
+        val progress=if(tab==8 || collection=="resume") library.progress(item.id) else null
         // Unified card badge: episode count followed by heat when available
         // (e.g. "全40集   100万热度" / "更新至80集   100万热度" / "第1集·00:10   100万热度").
-        val heat=if(tab==5 || tab==2) position?.heat else null
-        val episodeText=if(tab==6) library.favoriteLabel(item.id) else if(progress!=null) if(library.watched(item.id)) "整剧已看完" else "第${progress.episodeIndex+1}集·${formatTime(progress.position)}" else item.badge
+        val heat=if(tab==6 || tab==2) position?.heat else null
+        val episodeText=if(tab==7) library.favoriteLabel(item.id) else if(progress!=null) if(library.watched(item.id)) "整剧已看完" else "第${progress.episodeIndex+1}集·${formatTime(progress.position)}" else item.badge
         val badgeText=if(heat.isNullOrBlank()) episodeText else listOf(episodeText,heat).filter { it.isNotBlank() }.joinToString("   ")
-        val badge=text(badgeText,12f,if(tab==5 || tab==6) accent else muted).apply { maxLines=1; minLines=1; minHeight=dp(19); ellipsize=TextUtils.TruncateAt.END; setPadding(dp(3),0,0,0) }
-        card.addView(badge,lp(-1,-2)); if(tab==6) favoriteBadges[item.id]=badge
+        val badge=text(badgeText,12f,if(tab==6 || tab==7) accent else muted).apply { maxLines=1; minLines=1; minHeight=dp(19); ellipsize=TextUtils.TruncateAt.END; setPadding(dp(3),0,0,0) }
+        card.addView(badge,lp(-1,-2)); if(tab==7) favoriteBadges[item.id]=badge
         card.setOnClickListener {
             catalogFocus=item.id
-            val auto=tab==9 && library.randomAutoplay
-            openDetail(item,auto || tab==7 || collection=="resume" || collection=="updates")
+            val auto=tab==5 && library.randomAutoplay
+            openDetail(item,auto || tab==8 || collection=="resume" || collection=="updates")
         }
         card.setOnLongClickListener { catalogFocus=item.id; quickActions(item,card); true }
         card.setOnKeyListener { _,key,event -> if(key==KeyEvent.KEYCODE_MENU) { if(event.action==KeyEvent.ACTION_UP) { catalogFocus=item.id; quickActions(item,card) }; true } else false }
@@ -1207,14 +1243,14 @@ class MainActivity: Activity() {
                 1 -> if(requestThemeObj!=null) repository.themeCatalog(ContentType.SHORT,requestThemeObj,nextPage) else repository.home(nextPage,ContentType.SHORT)
                 2 -> if(requestThemeObj!=null) repository.themeCatalog(ContentType.COMIC,requestThemeObj,nextPage) else repository.home(nextPage,ContentType.COMIC)
                 3 -> if(requestThemeObj!=null) repository.themeCatalog(ContentType.AI,requestThemeObj,nextPage) else repository.home(nextPage,ContentType.AI)
-                5 -> repository.ranking(requestBoard,nextPage)
+                6 -> repository.ranking(requestBoard,nextPage)
                 else -> CatalogPage(emptyList(),false)
             }
         }, { result ->
             loadingMore=false
             if(requestTab!=tab || screen!="catalog") return@work
             // Board/theme switched while the request was in flight: drop the stale result.
-            if(requestTab==5 && requestBoard!=library.rankBoard) return@work
+            if(requestTab==6 && requestBoard!=library.rankBoard) return@work
             if((requestTab==1 || requestTab==2 || requestTab==3) && requestTheme!=themeSlug) return@work
             // Deduplicate against what is already on screen, then append.
             val known=catalog.map { it.id }.toHashSet()
@@ -1371,14 +1407,14 @@ class MainActivity: Activity() {
             if(library.favorite(series.id)) "取消收藏" else "收藏这部剧",
             if(library.queued(series.id)) "移出稍后看" else "加入稍后看","查看剧集详情")
         if(tab==0 || tab==1 || tab==2 || tab==3) labels+="不在热门推荐中显示"
-        if(tab==7) labels+="管理观看记录"
+        if(tab==8) labels+="管理观看记录"
         tvTools.choose(series.title,labels,anchor,{ choice ->
             when(choice) {
                 0 -> openDetail(series,true)
-                1 -> { val added=library.toggle(series); cloudAccount.pushFavorite(series,added); Toast.makeText(this,if(added) "已收藏" else "已取消收藏",Toast.LENGTH_SHORT).show(); refreshLibraryCards(series.id,!added && (tab==6 || collection=="updates")); if(added) favoriteMonitor.check() }
+                1 -> { val added=library.toggle(series); cloudAccount.pushFavorite(series,added); Toast.makeText(this,if(added) "已收藏" else "已取消收藏",Toast.LENGTH_SHORT).show(); refreshLibraryCards(series.id,!added && (tab==7 || collection=="updates")); if(added) favoriteMonitor.check() }
                 2 -> { val added=library.toggleLater(series); Toast.makeText(this,if(added) "已加入稍后看" else "已移出稍后看",Toast.LENGTH_SHORT).show(); refreshLibraryCards(series.id,!added && collection=="later") }
                 3 -> openDetail(series)
-                4 -> if(tab==7) manageHistory(series,anchor) else { library.hide(series.id); Toast.makeText(this,"已隐藏热门推荐，可在设置中恢复",Toast.LENGTH_SHORT).show(); refreshLibraryCards(series.id,true) }
+                4 -> if(tab==8) manageHistory(series,anchor) else { library.hide(series.id); Toast.makeText(this,"已隐藏热门推荐，可在设置中恢复",Toast.LENGTH_SHORT).show(); refreshLibraryCards(series.id,true) }
             }
         })
     }
@@ -2193,7 +2229,7 @@ class MainActivity: Activity() {
                     if(state==Player.STATE_ENDED) {
                         saveProgress(true)
                         if(sleepTimer.episodeEnded()) stopForSleep()
-                        else if(foreground && requestedAutoplay && !pausedForLifecycle && (library.autoNext || (tab==9 && library.randomAutoplay))) {
+                        else if(foreground && requestedAutoplay && !pausedForLifecycle && (library.autoNext || (tab==5 && library.randomAutoplay))) {
                             if(episodeIndex<data.episodes.lastIndex) playEpisode(episodeIndex+1)
                             else autoNextSeason(data)
                         }
@@ -2242,7 +2278,7 @@ class MainActivity: Activity() {
         val series=data.series
         val cached=relatedSeasons
         fun proceed(seasons: List<Series>) {
-            if(tab==9 && library.randomAutoplay) {
+            if(tab==5 && library.randomAutoplay) {
                 val pool=randomPool(); val current=series.id
                 val next=(randomItems+pool).filterNot { it.id==current || it.id in library.hidden() }
                     .distinctBy { it.id }.randomOrNull()
@@ -2778,7 +2814,7 @@ class MainActivity: Activity() {
                     themeButtons[themeSlug]?.requestFocus() ?: nav[tab].requestFocus()
                 } else nav[tab].requestFocus()
             }
-            else if(tab==6 || tab==7 || tab==8 || tab==9 || tab==10) {
+            else if(tab==7 || tab==8 || tab==9 || tab==5 || tab==10) {
                 // Card/settings pages: one back press does both — snap the page back to
                 // the top and move focus up to the nav bar tab. scrollTo (not smooth)
                 // so long lists jump instantly; the saved scroll position is cleared so
@@ -2789,7 +2825,7 @@ class MainActivity: Activity() {
                 catalogFocus=catalog.firstOrNull()?.id.orEmpty()
                 nav[tab].requestFocus()
             }
-            else if(tab==5) {
+            else if(tab==6) {
                 // Ranking: three-step chain — cards → board bar → nav bar → home.
                 // Focus on a card (or the list scrolled): back snaps the list to the
                 // top and puts focus on the current board button; focus already on a
@@ -2873,7 +2909,7 @@ class MainActivity: Activity() {
                 when(screen) {
                     "player" -> playEpisode(episodeIndex,startPosition,autoplay=false)
                     "detail" -> if(detail!=null) showDetail(false) else pendingDetail?.let { openDetail(it,resume=false,autoplay=false) } ?: showCatalog()
-                    else -> showCatalog(load=!localCatalog() && catalog.isEmpty() && (tab<=3 || tab==5))
+                    else -> showCatalog(load=!localCatalog() && catalog.isEmpty() && (tab<=3 || tab==6))
                 }
             } else {
                 val waiting=deferredWork; deferredWork=null; waiting?.apply?.invoke()
