@@ -26,8 +26,8 @@ import java.util.concurrent.Executors
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class MainActivity: Activity() {
-    private val bg=TvStyle.background; private val surface=TvStyle.surface
-    private val accent=TvStyle.accent; private val white=TvStyle.text; private val muted=TvStyle.muted
+    private val bg get()=TvStyle.background; private val surface get()=TvStyle.surface
+    private val accent get()=TvStyle.accent; private val white get()=TvStyle.text; private val muted get()=TvStyle.muted
     private val main=Handler(Looper.getMainLooper())
     private val io=Executors.newFixedThreadPool(3)
     private val repository=ContentRepository()
@@ -196,6 +196,21 @@ class MainActivity: Activity() {
     private var randomItems=emptyList<Series>()
     private var randomLoading=false
     private var randomFocusRefresh=false
+    // 随心看播放窗口：单窗口播放流，左右换剧、自动连播
+    private var freeLookActive=false
+    private var freeLookView: FreeLookScreen?=null
+    private var freeLookIndex=0
+    private var freeLookCategory: ContentType?=null
+    private var freeLookTicket=0
+    /** 自动主题每 10 分钟复核一次日出日落，跨过日出/日落即时换肤。 */
+    private val themeCheck=object: Runnable {
+        override fun run() {
+            if(!foreground) return
+            val changed=refreshVisualTheme()
+            if(!changed || TvTheme.fromKey(library.visualTheme)!=TvTheme.AUTO) return
+            main.removeCallbacks(this); main.postDelayed(this,600_000L)
+        }
+    }
     private val nav=mutableListOf<View>()
     /** 全局导航与「启动默认页」共用的唯一 tab 列表；顺序即 tab 下标。 */
     private val tabLabels=listOf("首页","短剧","漫剧","AI剧","搜索","随心看","排行榜","收藏","最近观看","我的预约","设置")
@@ -271,6 +286,27 @@ class MainActivity: Activity() {
     private var playError=false
     private var lastSaved=0L
     private var quality=""
+    private var transitionFrame: ImageView?=null
+    /** 切集前抓一帧盖住新集首帧前的空窗，避免黑屏/转圈。 */
+    private fun captureTransitionFrame() {
+        clearTransitionFrame()
+        val surface=playerView?.videoSurfaceView as? android.view.TextureView ?: return
+        if(surface.width<=0 || surface.height<=0) return
+        val bitmap=runCatching { surface.getBitmap(320,180) }.getOrNull() ?: return
+        val view=ImageView(this).apply {
+            scaleType=ImageView.ScaleType.CENTER_CROP
+            setImageBitmap(bitmap)
+            setBackgroundColor(Color.BLACK)
+        }
+        transitionFrame=view
+        val host=if(freeLookActive) freeLookView?.stage else root
+        host?.addView(view,FrameLayout.LayoutParams(-1,-1))
+    }
+    private fun clearTransitionFrame() {
+        val view=transitionFrame ?: return
+        transitionFrame=null
+        view.animate().alpha(0f).setDuration(180).withEndAction { (view.parent as? android.view.ViewGroup)?.removeView(view) }.start()
+    }
     private val tick=object: Runnable {
         override fun run() {
             if(!foreground || isDestroyed) return
@@ -300,7 +336,7 @@ class MainActivity: Activity() {
     private fun focusStyle(view: View,selected: Boolean=false) {
         view.id=View.generateViewId(); view.isFocusable=true; view.isFocusableInTouchMode=true
         // Focus ring is white across all buttons, matching the top nav's focus colour.
-        fun paint(focused: Boolean) { view.background=rounded(if(focused) TvStyle.raised else if(selected) Color.rgb(61,39,34) else surface,if(focused) white else Color.TRANSPARENT) }
+        fun paint(focused: Boolean) { view.background=rounded(if(focused) TvStyle.raised else if(selected) TvStyle.raised else surface,if(focused) TvStyle.focus else Color.TRANSPARENT) }
         // Any button taking focus means no card is focused: collapse the title preview
         // row. Deterministic — does not depend on the card's focus-loss event firing.
         paint(false); view.setOnFocusChangeListener { _,focused -> paint(focused); if(focused) selectionPreview?.blank() }
@@ -321,7 +357,9 @@ class MainActivity: Activity() {
         // 平台再换参数时不必重新发版（详见 core/PlaybackConfig.kt）。
         initPlaybackConfig()
         window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-        library=Library(this); artwork=ArtworkLoader(this); tvTools=TvTools(this); root=FrameLayout(this).apply { setBackgroundColor(bg) }; setContentView(root)
+        library=Library(this); TvThemeApplier.apply(TvTheme.fromKey(library.visualTheme))
+        artwork=ArtworkLoader(this); tvTools=TvTools(this); root=FrameLayout(this).apply { setBackgroundColor(bg) }; setContentView(root)
+        window.decorView.setBackgroundColor(bg)
         tab=tabLabels.indexOf(library.startTabLabel).coerceAtLeast(0)
         // Decoder capability probe + learned runtime failures (upstream 2026-11-14 port).
         // TV boxes over-report AVC sizes; the log line makes a TV screenshot diagnostic.
@@ -524,6 +562,7 @@ class MainActivity: Activity() {
     }
     private fun switchTab(next: Int) {
         if(next==tab) return
+        closeFreeLook()
         leaveCollection(); homeResetDone=false; discardHomePosition=false
         tabState[tab]=CatalogState(page,catalog,hasMore,ranking); tabFocus[tab]=catalogFocus
         // Theme selection is per-tab: remember the leaving tab's theme, restore the entering one.
@@ -549,21 +588,25 @@ class MainActivity: Activity() {
         collection=kind; page=1; catalogFocus=""; showCatalog()
     }
     private fun localCatalog()=tab==7 || tab==8 || tab==9 || collection!=null
-    private fun randomPool(): List<Series> {
+    private fun randomPool(type: ContentType?=freeLookCategory): List<Series> {
         if(!library.isLoaded) return emptyList()
         val hidden=library.hidden()
         val pool=mutableListOf<Series>()
-        ContentType.entries.forEach { type -> library.cachedHome(type)?.items?.let { pool+=it } }
-        tabState.filterKeys { it in 1..3 }.values.forEach { pool+=it.items }
+        val types=if(type==null) ContentType.entries else listOf(type)
+        types.forEach { t -> library.cachedHome(t)?.items?.let { pool+=it } }
+        if(type==null || type==ContentType.SHORT) tabState[1]?.items?.let { pool+=it }
+        if(type==null || type==ContentType.COMIC) tabState[2]?.items?.let { pool+=it }
+        if(type==null || type==ContentType.AI) tabState[3]?.items?.let { pool+=it }
         return pool.filter { it.id !in hidden }.distinctBy { it.id }
     }
     private fun ensureRandomPool() {
         if(randomLoading || randomPool().isNotEmpty()) return
         randomLoading=true
-        work({ repository.home(1,ContentType.SHORT) }, { result ->
+        val type=freeLookCategory ?: ContentType.SHORT
+        work({ repository.home(1,type) }, { result ->
             randomLoading=false
-            library.cacheHome(ContentType.SHORT,result.items,result.hasMore)
-            if(tab==5 && screen=="catalog") { refreshRandomBatch(); showCatalog() }
+            library.cacheHome(type,result.items,result.hasMore)
+            if(tab==5 && freeLookActive) { randomItems=randomFeed.pick(randomPool()); showFreeLook() }
         }, { randomLoading=false })
     }
     private fun refreshRandomBatch() {
@@ -571,6 +614,78 @@ class MainActivity: Activity() {
         if(pool.isEmpty()) { ensureRandomPool(); return }
         randomItems=randomFeed.pick(pool)
         catalog=randomItems; hasMore=false; ranking=null; catalogFocus=""
+    }
+    private fun freeLookQueue(): List<Series> {
+        val hidden=library.hidden()
+        return randomItems.filter { it.id !in hidden && !it.id.startsWith("reservation:") }
+    }
+    /** 官方随心看形态：进入 tab 5 直接落在播放窗口，左右换剧、自动连播。 */
+    private fun showFreeLook(focusStage: Boolean=true) {
+        freeLookTicket++; invalidatePage(); releaseCatalogViews(); freeLookActive=true; screen="player"
+        if(randomItems.isEmpty()) refreshRandomBatch()
+        if(freeLookView==null) {
+            val view=FreeLookScreen(this,::loadCover,
+                onCategory={ type ->
+                    if(freeLookCategory!=type) {
+                        freeLookCategory=type; freeLookIndex=0; randomItems=emptyList(); refreshRandomBatch(); showFreeLook()
+                    }
+                },
+                onRefresh={ randomItems=emptyList(); refreshRandomBatch(); freeLookIndex=0; showFreeLook() },
+                onOpenFull={ detail?.series?.let { closeFreeLook(); openDetail(it,resume=false) } },
+                onFavorite={ detail?.series?.let { library.toggle(it); freeLookView?.updateFavorite(library.favorite(it.id)) } },
+            )
+            freeLookView=view; root.removeAllViews(); root.addView(view,FrameLayout.LayoutParams(-1,-1))
+        }
+        freeLookView?.setCategory(freeLookCategory)
+        val items=freeLookQueue()
+        if(items.isEmpty()) {
+            freeLookView?.describe(null,0,0,0,false,library.randomAutoplay,"正在准备随心看…")
+            ensureRandomPool()
+            if(focusStage) freeLookView?.focusStage()
+            return
+        }
+        freeLookIndex=freeLookIndex.coerceIn(0,items.lastIndex)
+        val series=items[freeLookIndex]
+        if(detail?.series?.id==series.id && player!=null && playbackReady) {
+            freeLookView?.describe(series,detail?.episodes?.size ?: 0,freeLookIndex,items.size,library.favorite(series.id),library.randomAutoplay)
+        } else startFreeLook(series)
+        if(focusStage) freeLookView?.focusStage()
+    }
+    private fun startFreeLook(series: Series,autoplay: Boolean=library.randomAutoplay) {
+        if(series.id.startsWith("reservation:")) return
+        freeLookTicket++
+        val ticket=freeLookTicket
+        freeLookView?.setStatus("正在准备《${series.title}》…")
+        work({ repository.detail(series.id,freeLookCategory ?: ContentType.SHORT) }, { result ->
+            if(!freeLookActive || ticket!=freeLookTicket) return@work
+            detail=result
+            library.observeFavorite(series.id,result.episodes.size,System.currentTimeMillis(),acknowledge=true)
+            val progress=library.progress(series.id)
+            val target=ResumePlayback.target(result.episodes,progress?.episodeId,progress?.position ?: 0,progress?.completed==true)
+            episodeIndex=target.index; group=episodeIndex/20
+            playEpisode(target.index,target.position,autoplay=autoplay)
+            freeLookView?.describe(series,result.episodes.size,freeLookIndex,freeLookQueue().size,library.favorite(series.id),library.randomAutoplay)
+        }, { _ ->
+            if(!freeLookActive || ticket!=freeLookTicket) return@work
+            freeLookView?.setStatus("加载失败，可左右换剧或重试")
+        })
+    }
+    /** 左右切换随心看队列：以当前剧为起点，跨过失效/预约占位，自动播放新剧。 */
+    private fun moveFreeLook(delta: Int,autoplay: Boolean=library.randomAutoplay) {
+        val items=freeLookQueue()
+        if(items.isEmpty()) { ensureRandomPool(); return }
+        val next=(freeLookIndex+delta).coerceIn(0,items.lastIndex)
+        if(next==freeLookIndex) return
+        freeLookIndex=next
+        startFreeLook(items[next],autoplay)
+    }
+    private fun closeFreeLook() {
+        if(!freeLookActive && freeLookView==null) return
+        freeLookActive=false; freeLookView=null; freeLookTicket++
+        saveProgress(); library.flush(); invalidatePage(); releasePlayer(); root.removeAllViews()
+    }
+    private fun exitFreeLook() {
+        closeFreeLook(); resetHomeState(); switchTab(0)
     }
     /** Reservation tab (8) status line: both category counts plus sync state.
      *  Re-rendered in place when a refresh lands. */
@@ -590,6 +705,7 @@ class MainActivity: Activity() {
     private fun showCatalog(load: Boolean=false,focusNav: Boolean=false,focusType: Boolean=false) {
         notifyNewlyOnline()
         initialCatalogPending=false; restoreStoppedPage=false; pendingDetail=null
+        if(tab==5 && collection==null) { showFreeLook(); return }
         var fetch=load
         if(tab==5 && collection==null) {
             fetch=false
@@ -646,7 +762,7 @@ class MainActivity: Activity() {
             val item=addButton(top,label,index==tab) { switchTab(index) }
             fun paint(focused: Boolean) {
                 item.setTextColor(if(focused) bg else if(index==tab) accent else muted)
-                item.background=rounded(if(focused) white else if(index==tab) Color.rgb(48,32,29) else Color.TRANSPARENT)
+                item.background=rounded(if(focused) TvStyle.focus else if(index==tab) Color.rgb(48,32,29) else Color.TRANSPARENT)
                 item.setTypeface(null,if(focused || index==tab) Typeface.BOLD else Typeface.NORMAL)
             }
             paint(false); item.setOnFocusChangeListener { _,focused ->
@@ -682,7 +798,7 @@ class MainActivity: Activity() {
                 themeButtons[""]=addButton(strip,"全部",current.isBlank()) { switchTheme("") }
                     .apply {
                         isSelected=current.isBlank(); nextFocusUpId=nav[tab].id
-                        fun paint(focused: Boolean) { background=rounded(if(focused) TvStyle.raised else if(isSelected) Color.rgb(61,39,34) else surface,if(focused) white else Color.TRANSPARENT) }
+                        fun paint(focused: Boolean) { background=rounded(if(focused) TvStyle.raised else if(isSelected) TvStyle.raised else surface,if(focused) TvStyle.focus else Color.TRANSPARENT) }
                         paint(false)
                         setOnFocusChangeListener { _,focused ->
                             paint(focused)
@@ -700,7 +816,7 @@ class MainActivity: Activity() {
                     themeButtons[theme.slug]=addButton(strip,theme.label,current==theme.slug) { switchTheme(theme.slug) }
                         .apply {
                             isSelected=current==theme.slug; nextFocusUpId=nav[tab].id
-                            fun paint(focused: Boolean) { background=rounded(if(focused) TvStyle.raised else if(isSelected) Color.rgb(61,39,34) else surface,if(focused) white else Color.TRANSPARENT) }
+                            fun paint(focused: Boolean) { background=rounded(if(focused) TvStyle.raised else if(isSelected) TvStyle.raised else surface,if(focused) TvStyle.focus else Color.TRANSPARENT) }
                             paint(false)
                             setOnFocusChangeListener { _,focused ->
                                 paint(focused)
@@ -748,7 +864,7 @@ class MainActivity: Activity() {
                         // no OK press needed — same direct-switch feel as the top nav.
                         // The paint (white focus ring) from focusStyle must be re-applied
                         // here: setting a new focus listener replaces the old one.
-                        fun paint(focused: Boolean) { background=rounded(if(focused) TvStyle.raised else if(isSelected) Color.rgb(61,39,34) else surface,if(focused) white else Color.TRANSPARENT) }
+                        fun paint(focused: Boolean) { background=rounded(if(focused) TvStyle.raised else if(isSelected) TvStyle.raised else surface,if(focused) TvStyle.focus else Color.TRANSPARENT) }
                         paint(false)
                         setOnFocusChangeListener { _,focused ->
                             paint(focused)
@@ -825,7 +941,7 @@ class MainActivity: Activity() {
                 labels.forEachIndexed { idx,label ->
                     val btn=addButton(sectionBar,label,reservationSection==idx) { switchReservationSection(idx) }.apply {
                         isSelected=reservationSection==idx; nextFocusUpId=nav[tab].id
-                        fun paint(focused: Boolean) { background=rounded(if(focused) TvStyle.raised else if(isSelected) Color.rgb(61,39,34) else surface,if(focused) white else Color.TRANSPARENT) }
+                        fun paint(focused: Boolean) { background=rounded(if(focused) TvStyle.raised else if(isSelected) TvStyle.raised else surface,if(focused) TvStyle.focus else Color.TRANSPARENT) }
                         paint(false)
                         setOnFocusChangeListener { _,focused ->
                             paint(focused)
@@ -1461,6 +1577,8 @@ class MainActivity: Activity() {
             return view
         }
         heading(playback,"播放偏好","所有剧集共用，播放中也可调整")
+        lateinit var visualThemeButton: TextView
+        visualThemeButton=setting(playback,"外观主题  ·  ${visualThemeSummary()}") { showThemePicker(visualThemeButton) }.apply { tag="visual-theme" }
         heading(device,"片单与设备","保管记录，保持应用更新")
         lateinit var qualityButton: TextView
         qualityButton=setting(playback,"默认清晰度  ·  ${library.maxQuality}P") { showQualityPicker(qualityButton,false) }
@@ -1468,6 +1586,8 @@ class MainActivity: Activity() {
         defaultSpeed=setting(playback,"默认倍速  ·  ${PlaybackSpeed.label(library.playbackSpeed)}") { showSpeedPicker(defaultSpeed,false) }
         lateinit var frame: TextView
         frame=setting(playback,"画面模式  ·  ${library.frameMode.label}") { showFramePicker(frame,false) }
+        lateinit var decoderModeButton: TextView
+        decoderModeButton=setting(playback,"解码方式  ·  ${DecoderMode.fromKey(library.decoderMode).label}") { showDecoderModePicker(decoderModeButton,false) }.apply { tag="decoder-mode" }
         lateinit var autoNextButton: TextView
         autoNextButton=setting(playback,"自动连播  ·  ${if(library.autoNext) "开启" else "关闭"}") {
             library.autoNext=!library.autoNext
@@ -1514,16 +1634,68 @@ class MainActivity: Activity() {
         val license=setting(device,"开源许可") {
             AlertDialog.Builder(this).setTitle("开源许可").setMessage("红果TV以 GPL-3.0 发布。\n派生自 N3urda/hongguoTV（GPL-3.0），接口链路参考 HongguoTV-Phone-TV-NoAds（Kotlin 重写），内容协议与加密处理移植自 drpys（22261ad）。\nAndroidX Media3 / OkHttp：Apache-2.0\nKotlin：Apache-2.0\nBouncy Castle：MIT\n完整源码和许可证见 GitHub：fyworld/hongguoTV。").setPositiveButton("关闭",null).show()
         }
-        val left=listOf(qualityButton,defaultSpeed,frame,autoNextButton,randomAutoplayButton,danmakuButton,danmakuStyleButton); val right=listOf(startTab,account,backup,hidden,updates,license)
+        val left=listOf(visualThemeButton,qualityButton,defaultSpeed,frame,decoderModeButton,autoNextButton,randomAutoplayButton,danmakuButton,danmakuStyleButton); val right=listOf(startTab,account,backup,hidden,updates,license)
         listOf(left,right).forEach { items -> items.forEachIndexed { index,view ->
             view.nextFocusUpId=items.getOrNull(index-1)?.id ?: nav[tab].id
             view.nextFocusDownId=items.getOrNull(index+1)?.id ?: view.id
         } }
         left.forEachIndexed { i,v -> v.nextFocusLeftId=v.id; v.nextFocusRightId=right[i.coerceAtMost(right.lastIndex)].id }
         right.forEachIndexed { i,v -> v.nextFocusLeftId=left[i.coerceAtMost(left.lastIndex)].id; v.nextFocusRightId=v.id }
-        nav.forEach { it.nextFocusDownId=qualityButton.id }
+        nav.forEach { it.nextFocusDownId=visualThemeButton.id }
         parent.addView(text("红果TV v${BuildConfig.VERSION_NAME} by Dong    ·    收藏与进度保存在本机",12f,muted).apply { setPadding(dp(2),dp(18),0,dp(10)) })
-        nav[tab].requestFocus()
+        visualThemeButton.requestFocus()
+    }
+
+    private fun visualThemeSummary(): String {
+        val mode=TvTheme.fromKey(library.visualTheme)
+        return if(mode==TvTheme.AUTO) "自动 · ${if(Daylight.isDay()) "白天" else "夜间"}（${Daylight.label()}）" else mode.label
+    }
+
+    private fun showThemePicker(anchor: View) {
+        val options=TvTheme.entries.map { theme ->
+            if(theme==TvTheme.AUTO) "自动 · ${if(Daylight.isDay()) "白天" else "夜间"}（${Daylight.label()}）" else theme.label
+        }
+        tvTools.choose("外观主题",options,anchor,{ index ->
+            val chosen=TvTheme.entries[index]
+            library.visualTheme=chosen.key
+            refreshVisualTheme(force=true)
+            root.findViewWithTag<View>("visual-theme")?.requestFocus()
+        })
+    }
+
+    private fun showDecoderModePicker(anchor: View?, inPlayer: Boolean) {
+        val options=DecoderMode.entries.map { it.label }
+        tvTools.choose("解码方式",options,anchor,{ index ->
+            val chosen=DecoderMode.entries[index]
+            library.decoderMode=chosen.key
+            if(inPlayer) {
+                val pos=currentPosition()
+                val wasPlaying=player?.playWhenReady==true
+                saveProgress(); library.flushSync()
+                releasePlayer()
+                playEpisode(episodeIndex,pos,autoplay=wasPlaying)
+                Toast.makeText(this,"已切换为${chosen.label}，当前集已重新加载",Toast.LENGTH_SHORT).show()
+            } else anchor?.takeIf { it.isAttachedToWindow }?.let {
+                (it as? TextView)?.text="解码方式  ·  ${chosen.label}"
+            }
+        })
+    }
+
+    /** 切换视觉主题并重建当前目录/设置页；播放中只更新窗口底色，不打断视频。 */
+    private fun refreshVisualTheme(force: Boolean=false): Boolean {
+        val mode=TvTheme.fromKey(library.visualTheme)
+        val changed=force || TvThemeApplier.activeMode!=mode || TvThemeApplier.activeEffective!=mode.effective()
+        if(!changed) return false
+        TvThemeApplier.apply(mode)
+        window.decorView.setBackgroundColor(TvStyle.background)
+        if(::root.isInitialized) root.setBackgroundColor(TvStyle.background)
+        freeLookView?.refreshTheme()
+        if(screen=="catalog") {
+            val focusedId=root.findFocus()?.id
+            showCatalog(load=false,focusNav=false,focusType=false)
+            if(focusedId!=null && focusedId!=View.NO_ID) root.findViewById<View>(focusedId)?.requestFocus()
+        }
+        return true
     }
 
     /** Update dialog with the merged feedback entry (WeChat QR). */
@@ -2089,7 +2261,7 @@ class MainActivity: Activity() {
             card.nextFocusLeftId=cards[(i-1).coerceAtLeast(0)].id
             card.nextFocusRightId=cards[(i+1).coerceAtMost(cards.lastIndex)].id
             card.setOnFocusChangeListener { _,focused ->
-                card.background=rounded(if(focused) TvStyle.raised else surface,if(focused) white else Color.TRANSPARENT)
+                card.background=rounded(if(focused) TvStyle.raised else surface,if(focused) TvStyle.focus else Color.TRANSPARENT)
                 if(focused) horizontal.post {
                     val left=card.left-horizontal.scrollX; val right=card.right-horizontal.scrollX
                     if(left<0) horizontal.smoothScrollBy(left-dp(16),0)
@@ -2132,7 +2304,7 @@ class MainActivity: Activity() {
         autoSeasonPending=false; seasonSwitchJob?.cancel(true); seasonSwitchJob=null
         val data=detail ?: return
         val playbackStarted=android.os.SystemClock.elapsedRealtime()
-        val reuse=screen=="player" && player!=null && playerView!=null && !recovering && !playError
+        val reuse=(screen=="player" || freeLookActive) && player!=null && playerView!=null && !recovering && !playError
         library.setWatched(data.series.id,false)
         val selectedIndex=index.coerceIn(0,data.episodes.lastIndex)
         val prefetched=if(position==0L && !recovering) preparedNext.take("${data.episodes[selectedIndex]}:${library.maxQuality}") else null
@@ -2142,6 +2314,7 @@ class MainActivity: Activity() {
             cancelRecovery(); cancelFirstFrameWatchdog(); cancelPrefetch(); tvTools.close()
             episodePanel?.dismiss(); episodePanel=null; speedDialog?.dismiss(); speedDialog=null
             playerListener?.let { player?.removeListener(it) }; playerListener=null
+            captureTransitionFrame()
             player?.stop(); player?.clearMediaItems()
             video?.close(); video=null; closeTransport(playbackHttp); playbackHttp=null
             main.removeCallbacks(hideHud); main.removeCallbacks(seekRunnable); pendingSeek=null
@@ -2161,21 +2334,25 @@ class MainActivity: Activity() {
         prefetchAttempts=0; prefetchAttemptAt=0
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if(!reuse) {
-            root.removeAllViews(); root.setBackgroundColor(Color.BLACK)
-            val view=PlayerView(this).apply {
+            val host=if(freeLookActive) freeLookView?.stage else null
+            if(host==null) root.removeAllViews()
+            root.setBackgroundColor(Color.BLACK)
+            host?.removeAllViews()
+            val parser=resources.getXml(R.xml.player_view_texture); parser.next()
+            val view=PlayerView(this,android.util.Xml.asAttributeSet(parser)).apply {
                 useController=false; resizeMode=frameResizeMode(); isFocusable=false
-                setKeepContentOnPlayerReset(true); setShutterBackgroundColor(Color.BLACK); setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+                setKeepContentOnPlayerReset(true); setShutterBackgroundColor(Color.BLACK); setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
             }
-            playerView=view; root.addView(view,FrameLayout.LayoutParams(-1,-1))
+            playerView=view; (host ?: root).addView(view,FrameLayout.LayoutParams(-1,-1))
             if(library.danmaku) {
                 danmakuOverlay=DanmakuOverlay(this).apply { restyle(currentDanmakuParams()) }
-                root.addView(danmakuOverlay,FrameLayout.LayoutParams(-1,-1))
+                (host ?: root).addView(danmakuOverlay,FrameLayout.LayoutParams(-1,-1))
             }
-            hud=column().apply { setPadding(dp(widthDp()*.05f),dp(20),dp(widthDp()*.05f),(resources.displayMetrics.heightPixels*.05f).toInt()); background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(Color.TRANSPARENT,Color.argb(240,11,15,21))) }
+            hud=column().apply { setPadding(dp(widthDp()*.05f),dp(20),dp(widthDp()*.05f),(resources.displayMetrics.heightPixels*.05f).toInt()); background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(Color.TRANSPARENT,Color.argb(240,Color.red(bg),Color.green(bg),Color.blue(bg)))) }
             playbackTitle=text("",23f).apply { maxLines=1; ellipsize=TextUtils.TruncateAt.END; setTypeface(null,Typeface.BOLD) }; hud.addView(playbackTitle)
             playbackText=text("",15f,muted).apply { setPadding(0,dp(10),0,dp(9)) }; hud.addView(playbackText)
             progressBar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply { max=1000; progressTintList=android.content.res.ColorStateList.valueOf(accent); progressBackgroundTintList=android.content.res.ColorStateList.valueOf(surface) }; hud.addView(progressBar,lp(-1,dp(4)))
-            hud.addView(text("确认 暂停/播放    左右 快退/快进    ↓ 选集    ↑ 更多    返回 收起 / 退出",13f,muted).apply { setPadding(0,dp(12),0,0) })
+            hud.addView(text("确认 暂停/播放    ↑↓ 上/下一集    "+(if(freeLookActive) "左右 换剧    " else "左右 快退/快进    ")+"菜单 设置    返回 收起 / 退出",13f,muted).apply { setPadding(0,dp(12),0,0) })
             controls=column().apply { setPadding(0,dp(12),0,0); visibility=View.GONE }; hud.addView(controls)
             root.addView(ScrollView(this).apply { isVerticalScrollBarEnabled=false; addView(hud) },FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
         }
@@ -2212,7 +2389,7 @@ class MainActivity: Activity() {
             currentTrack=opened.track; currentTier=opened.info; currentTiers=opened.tiers
             val p=player ?: run {
                 val load=DefaultLoadControl.Builder().setBufferDurationsMs(15000,30000,1000,2000).setTargetBufferBytes(12*1024*1024).build()
-                val renderers=playbackRenderers(this)
+                val renderers=playbackRenderers(this,DecoderMode.fromKey(library.decoderMode))
                 ExoPlayer.Builder(this,renderers).setLoadControl(load).build().also {
                     player=it; playerView?.player=it
                     it.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),true)
@@ -2239,6 +2416,10 @@ class MainActivity: Activity() {
                     if(state==Player.STATE_ENDED) {
                         saveProgress(true)
                         if(sleepTimer.episodeEnded()) stopForSleep()
+                        else if(freeLookActive && foreground && requestedAutoplay && !pausedForLifecycle) {
+                            if(episodeIndex<data.episodes.lastIndex) playEpisode(episodeIndex+1)
+                            else moveFreeLook(1)
+                        }
                         else if(foreground && requestedAutoplay && !pausedForLifecycle && (library.autoNext || (tab==5 && library.randomAutoplay))) {
                             if(episodeIndex<data.episodes.lastIndex) playEpisode(episodeIndex+1)
                             else autoNextSeason(data)
@@ -2249,6 +2430,8 @@ class MainActivity: Activity() {
                 override fun onRenderedFirstFrame() {
                     if(active() && firstFrame) {
                         firstFrame=false
+                        clearTransitionFrame()
+                        maybePrefetch()
                         cancelFirstFrameWatchdog()
                         android.util.Log.i("HongguoTV","Playback first frame episode=${episodeIndex+1} preloaded=${prefetched!=null} reused=$reuse elapsedMs=${android.os.SystemClock.elapsedRealtime()-playbackStarted}")
                     }
@@ -2330,8 +2513,8 @@ class MainActivity: Activity() {
     }
     private fun maybePrefetch() {
         val p=player ?: return; val data=detail ?: return
-        if(!foreground || !p.isPlaying || !library.autoNext || playError || sleepStopped || episodeIndex>=data.episodes.lastIndex) return
-        if(!PrefetchPolicy.nearEnd(p.currentPosition,p.duration,p.playbackParameters.speed)) return
+        if(!foreground || !p.isPlaying || playError || sleepStopped || episodeIndex>=data.episodes.lastIndex) return
+        if(transitionFrame!=null) return
         val id=data.episodes[episodeIndex+1]; val quality=library.maxQuality; val key="$id:$quality"; val type=data.contentType
         val ahead=data.episodes.drop(episodeIndex+2).take(2)
         if(preparedNext.isFresh(key) || prefetchJob?.isDone==false) return
@@ -2520,32 +2703,31 @@ class MainActivity: Activity() {
         panel=true; showHud(); controls.visibility=View.VISIBLE; controls.removeAllViews()
         val transport=row(); controls.addView(transport)
         val play=addButton(transport,if(player?.playWhenReady==true) "暂停" else "播放") { togglePlayback() }.also { transportPlay=it }
-        addButton(transport,"上一集") { if(episodeIndex>0) playEpisode(episodeIndex-1) }.apply { isEnabled=episodeIndex>0; isFocusable=episodeIndex>0; alpha=if(episodeIndex>0) 1f else .4f }
-        addButton(transport,"下一集") { if(episodeIndex<(detail?.episodes?.lastIndex ?: 0)) playEpisode(episodeIndex+1) }.apply { val enabled=episodeIndex<(detail?.episodes?.lastIndex ?: 0); isEnabled=enabled; isFocusable=enabled; alpha=if(enabled) 1f else .4f }
         val options=row().apply { setPadding(0,dp(8),0,0) }; controls.addView(options)
         lateinit var episodes: TextView
         episodes=addButton(options,"选集") { showEpisodePanel(episodes) }
         lateinit var more: TextView
         more=addButton(options,"播放设置") {
-            tvTools.choose("播放设置",listOf("倍速 ${PlaybackSpeed.label(library.playbackSpeed)}","清晰度 ${library.maxQuality}P","画面 ${library.frameMode.label}","弹幕 ${if(library.danmaku) "开" else "关"}","弹幕设置","定时 ${sleepTimer.label()}","从头播放","重置设备能力记录","播放诊断"),more,{ choice ->
+            tvTools.choose("播放设置",listOf("倍速 ${PlaybackSpeed.label(library.playbackSpeed)}","清晰度 ${library.maxQuality}P","画面 ${library.frameMode.label}","解码方式  ·  ${DecoderMode.fromKey(library.decoderMode).label}","弹幕 ${if(library.danmaku) "开" else "关"}","弹幕设置","定时 ${sleepTimer.label()}","从头播放","重置设备能力记录","播放诊断"),more,{ choice ->
                 main.post {
                     if(screen=="player" && more.isAttachedToWindow) when(choice) {
                         0 -> showSpeedPicker(more)
                         1 -> showQualityPicker(more,true)
                         2 -> showFramePicker(more,true)
-                        3 -> toggleDanmakuInPlayer()
-                        4 -> showDanmakuStylePicker(more,true)
-                        5 -> showSleepPicker(more)
-                        6 -> { seekTo(0); hidePanel() }
+                        3 -> showDecoderModePicker(more,true)
+                        4 -> toggleDanmakuInPlayer()
+                        5 -> showDanmakuStylePicker(more,true)
+                        6 -> showSleepPicker(more)
+                        7 -> { seekTo(0); hidePanel() }
                         // Clears learned decoder failures (upstream 2026-11-14 port): after
                         // a firmware/decoder change the box re-probes its real capabilities.
-                        7 -> {
+                        8 -> {
                             val count=CodecCapabilities.learnedCount()
                             CodecCapabilities.resetLearned()
                             android.util.Log.i("HongguoTV","Decoder capability lessons reset ($count entries)")
                             playbackText.text=if(count>0) "已清除 $count 条设备能力记录，重新按解码器实际能力选流" else "暂无设备能力记录"
                         }
-                        8 -> {
+                        9 -> {
                             val fmt=player?.videoFormat
                             val diag=listOf(
                                 "v${BuildConfig.VERSION_NAME} · ${android.os.Build.MODEL} / Android ${android.os.Build.VERSION.RELEASE}",
@@ -2656,7 +2838,7 @@ class MainActivity: Activity() {
             val views=mutableListOf<TextView>()
             fun repaint()=views.forEachIndexed { i,v ->
                 val focused=v.isFocused
-                v.background=rounded(if(focused) TvStyle.raised else if(i==selected) Color.rgb(61,39,34) else surface,if(focused) white else Color.TRANSPARENT)
+                v.background=rounded(if(focused) TvStyle.raised else if(i==selected) TvStyle.raised else surface,if(focused) TvStyle.focus else Color.TRANSPARENT)
             }
             // 行首占位（1 份）：与行尾对称保持整组居中；标题左缘对齐到它。
             line.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
@@ -2763,12 +2945,15 @@ class MainActivity: Activity() {
         )
     }
     private fun releasePlayer() {
+        clearTransitionFrame()
         cancelRecovery(); cancelFirstFrameWatchdog(); cancelPrefetch(); mediaSession.deactivate(); tvTools.close()
         val wasForeground=foreground; foreground=false
         val oldPanel=episodePanel; episodePanel=null; oldPanel?.dismiss(); foreground=wasForeground
         speedDialog?.dismiss(); speedDialog=null
         main.removeCallbacks(hideHud); main.removeCallbacks(seekRunnable); pendingSeek=null
         playerListener?.let { player?.removeListener(it) }; playerListener=null
+        (playerView?.parent as? android.view.ViewGroup)?.removeView(playerView)
+        (danmakuOverlay?.parent as? android.view.ViewGroup)?.removeView(danmakuOverlay)
         video?.close(); video=null; playerView?.player=null; playerView=null; stopDanmakuFetch(); danmakuOverlay?.shutdown(); danmakuOverlay=null; player?.release(); player=null; playbackReady=false; transportPlay=null; sleepButton=null
         closeTransport(playbackHttp); playbackHttp=null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -2788,7 +2973,9 @@ class MainActivity: Activity() {
     private fun goBack() {
         if(!library.isLoaded) { finish(); return }
         when(screen) {
-            "player" -> if(hud.visibility==View.VISIBLE && !playError) hidePlaybackOverlay() else returnToDetail()
+            "player" -> if(freeLookActive) {
+                if(hud.visibility==View.VISIBLE && !playError) hidePlaybackOverlay() else exitFreeLook()
+            } else if(hud.visibility==View.VISIBLE && !playError) hidePlaybackOverlay() else returnToDetail()
             "detail" -> if(tab==4) {
                 // Leaving a drama opened from search results: back to the fresh three-column
                 // search layout, focus on the top nav "搜索" tab, query text dropped.
@@ -2885,13 +3072,15 @@ class MainActivity: Activity() {
                 return true
             }
             if(!panel) {
+                val stageFocused=freeLookView?.stage?.hasFocus()==true
                 if(key in listOf(KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_DPAD_RIGHT,KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN,KeyEvent.KEYCODE_MENU)) {
                     if(event.action==KeyEvent.ACTION_DOWN) when(key) {
-                        KeyEvent.KEYCODE_DPAD_LEFT -> seek(-1,event.repeatCount)
-                        KeyEvent.KEYCODE_DPAD_RIGHT -> seek(1,event.repeatCount)
-                        KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER -> if(event.repeatCount==0) togglePlayback()
-                        KeyEvent.KEYCODE_DPAD_DOWN -> if(event.repeatCount==0) showEpisodePanel(hud)
-                        KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_MENU -> if(event.repeatCount==0) showPanel()
+                        KeyEvent.KEYCODE_DPAD_LEFT -> if(freeLookActive) { if(stageFocused) moveFreeLook(-1) else return super.dispatchKeyEvent(event) } else seek(-1,event.repeatCount)
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> if(freeLookActive) { if(stageFocused) moveFreeLook(1) else return super.dispatchKeyEvent(event) } else seek(1,event.repeatCount)
+                        KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER -> if(event.repeatCount==0) { if(freeLookActive && !stageFocused) return super.dispatchKeyEvent(event) else togglePlayback() }
+                        KeyEvent.KEYCODE_DPAD_UP -> if(event.repeatCount==0) { if(freeLookActive && !stageFocused) return super.dispatchKeyEvent(event) else skipEpisode(-1) }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> if(event.repeatCount==0) { if(freeLookActive && !stageFocused) return super.dispatchKeyEvent(event) else skipEpisode(1) }
+                        KeyEvent.KEYCODE_MENU -> if(event.repeatCount==0) showPanel()
                         else -> showHud()
                     }
                     return true
@@ -2912,6 +3101,8 @@ class MainActivity: Activity() {
     override fun onResume() {
         super.onResume(); foreground=true; main.removeCallbacks(tick); main.post(tick)
         updater.resume()
+        refreshVisualTheme(); main.removeCallbacks(themeCheck)
+        if(TvTheme.fromKey(library.visualTheme)==TvTheme.AUTO) main.postDelayed(themeCheck,600_000L)
         if(library.isLoaded) {
             if(initialCatalogPending) showCatalog(load=true,focusNav=true)
             else if(restoreStoppedPage) {
@@ -2930,9 +3121,10 @@ class MainActivity: Activity() {
     }
     override fun onPause() {
         updater.pause()
+        main.removeCallbacks(themeCheck)
         foreground=false; main.removeCallbacks(tick); cancelRecovery(); cancelPrefetch(); mediaSession.deactivate()
         sleepTimer.cancel(); favoriteMonitor.stop(); detailAutoplay=false; requestedAutoplay=false; pausedForLifecycle=true
-        player?.pause(); saveProgress(); library.flush(); super.onPause()
+        player?.pause(); saveProgress(); library.flushSync(); super.onPause()
     }
     override fun onStop() {
         restoreStoppedPage=true; generation++; cancelWork(); tvTools.close()
@@ -2947,7 +3139,7 @@ class MainActivity: Activity() {
     override fun onDestroy() {
         generation++; cancelWork()
         if(networkRegistered) connectivity.unregisterNetworkCallback(networkCallback)
-        favoriteMonitor.destroy(); tvTools.destroy(); updater.destroy(); saveProgress(); releasePlayer(); library.close()
+        favoriteMonitor.destroy(); tvTools.destroy(); updater.destroy(); saveProgress(); releasePlayer(); library.flushSync(); library.close()
         if(::cloudAccount.isInitialized) cloudAccount.destroy()
         artwork.close(); releaseCatalogViews(); mediaSession.release(); main.removeCallbacksAndMessages(null)
         io.shutdownNow(); prefetchWorker.shutdownNow(); networkCleanup.shutdown()

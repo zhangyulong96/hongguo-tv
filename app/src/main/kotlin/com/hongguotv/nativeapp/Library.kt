@@ -20,6 +20,7 @@ class Library(context: Context) {
         val retiredWrites = mutableListOf<LatestWriteQueue<String, () -> Any?>>()
     }
     private val app = context.applicationContext
+    init { AppSettings.init(app) }
     private val main = Handler(Looper.getMainLooper())
     private val loader = Executors.newSingleThreadExecutor { task -> Thread(task, "hongguotv-library-load") }
     private val prefs by lazy { app.getSharedPreferences("native-library-v1", Context.MODE_PRIVATE) }
@@ -52,6 +53,7 @@ class Library(context: Context) {
                 val retired = synchronized(retiredWrites) { retiredWrites.toList() }
                 retired.forEach { check(it.awaitClosed(30, TimeUnit.SECONDS)) { "上次观看记录仍在保存，请稍后重试" } }
                 synchronized(retiredWrites) { retiredWrites.removeAll(retired.toSet()) }
+                AppSettings.restoreInto(prefs)
                 val values = prefs.all
                 val loaded = LibraryDisk.decode(values)
                 val now = System.currentTimeMillis()
@@ -114,7 +116,10 @@ class Library(context: Context) {
         }
     }
     private fun state(): LibraryIndex = checkNotNull(index) { "Load the local library before accessing it" }
-    private fun put(key: String, value: Any?) { writes.submit(mapOf(key to { value })) }
+    private fun put(key: String, value: Any?) {
+        if (key in AppSettings.SETTING_KEYS) AppSettings.put(prefs, key, value)
+        else writes.submit(mapOf(key to { value }))
+    }
     private fun persist(vararg keys: String) {
         val state = state()
         val batch = linkedMapOf<String, () -> Any?>()
@@ -202,13 +207,20 @@ class Library(context: Context) {
         set(value) { if (value != autoNext) { state().settings = state().settings.copy(autoNext = value); put("autoNext", value) } }
     /** 随心看是否点开即自动播放、播完自动接下一部推荐；仅本机偏好，默认开启。 */
     var randomAutoplay: Boolean
-        get() = randomAutoplayPref ?: prefs.getBoolean("randomAutoplay", true).also { randomAutoplayPref = it }
-        set(value) { randomAutoplayPref = value; put("randomAutoplay", value) }
-    private var randomAutoplayPref: Boolean? = null
+        get() = AppSettings.getBoolean("randomAutoplay", true)
+        set(value) { put("randomAutoplay", value) }
     /** 冷启动默认打开的 tab 名称（存名称而非下标，导航重排后仍指向同一个 tab）；仅本机偏好，默认首页。 */
     var startTabLabel: String
-        get() = prefs.getString("startTabLabel", "首页") ?: "首页"
+        get() = AppSettings.getString("startTabLabel", "首页")
         set(value) { put("startTabLabel", value) }
+    /** 视觉主题（dark/light/eye/teal/auto）；仅本机偏好，默认经典深色。 */
+    var visualTheme: String
+        get() = AppSettings.getString("visualTheme", "dark")
+        set(value) { put("visualTheme", value) }
+    /** 解码方式（auto/hardware/software_first/software）；仅本机偏好，默认自动。 */
+    var decoderMode: String
+        get() = AppSettings.getString("decoderMode", "auto")
+        set(value) { put("decoderMode", value) }
     var danmaku: Boolean
         get() = state().settings.danmaku
         set(value) { if (value != danmaku) { state().settings = state().settings.copy(danmaku = value); put("danmaku", value) } }
@@ -241,19 +253,25 @@ class Library(context: Context) {
         val merged = LibraryBackup.merge(snapshot(), incoming, restoreSettings)
         index = LibraryIndex(merged, state().updates())
         persist("favorites", "later", "progress", "watched", "hidden", "searches", "favoriteUpdates")
-        writes.submit(mapOf("quality" to { merged.settings.quality }, "playbackSpeed" to { merged.settings.speed },
-            "autoNext" to { merged.settings.autoNext }, "contentType" to { merged.settings.type.storedValue }, "frameMode" to { merged.settings.frame.name },
-            "rankBoard" to { merged.settings.rankBoard.storedValue }, "danmaku" to { merged.settings.danmaku },
-            "danmakuSize" to { merged.settings.danmakuSize }, "danmakuSpeed" to { merged.settings.danmakuSpeed },
-            "danmakuRows" to { merged.settings.danmakuRows }, "danmakuAlpha" to { merged.settings.danmakuAlpha }))
-        flush()
+        mapOf<String, Any?>(
+            "quality" to merged.settings.quality, "playbackSpeed" to merged.settings.speed,
+            "autoNext" to merged.settings.autoNext, "contentType" to merged.settings.type.storedValue,
+            "frameMode" to merged.settings.frame.name, "rankBoard" to merged.settings.rankBoard.storedValue,
+            "danmaku" to merged.settings.danmaku, "danmakuSize" to merged.settings.danmakuSize,
+            "danmakuSpeed" to merged.settings.danmakuSpeed, "danmakuRows" to merged.settings.danmakuRows,
+            "danmakuAlpha" to merged.settings.danmakuAlpha,
+        ).forEach { (key, value) -> AppSettings.put(prefs, key, value) }
+        flushSync()
     }
     /** Requests prompt background commit, without lifecycle-thread disk waits. */
     fun flush() { writes.flush(); homeWrites.flush() }
+    /** 同步落盘所有待写项，退出时保证设置与进度不丢。 */
+    fun flushSync() { writes.flushSync(); homeWrites.flushSync() }
     /** Drain pending commits after Activity destruction; abrupt process death is still a boundary. */
     fun close() {
         if (closed) return
         closed = true
+        flushSync()
         readyCallbacks.clear(); errorCallbacks.clear()
         loader.shutdown()
         synchronized(retiredWrites) {

@@ -28,6 +28,16 @@ class LatestWriteQueue<K, V>(
         scheduled?.cancel(false)
         schedule(0)
     }
+    /** 同步落盘当前所有待写项：用于退出/暂停时的设置保存，避免进程被杀丢写。 */
+    @Synchronized fun flushSync() {
+        scheduled?.cancel(false)
+        scheduled = null
+        val batch = pending.toMap()
+        pending.clear()
+        if (batch.isEmpty()) return
+        val success = runCatching { write(batch) }.getOrDefault(false)
+        if (!success) pending.putAll(batch)
+    }
     private fun schedule(delay: Long) { scheduled = worker.schedule({ drain() }, delay, TimeUnit.MILLISECONDS) }
     private fun drain() {
         val batch = synchronized(this) {

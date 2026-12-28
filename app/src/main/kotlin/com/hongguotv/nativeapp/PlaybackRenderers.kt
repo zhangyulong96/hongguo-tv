@@ -24,8 +24,11 @@ import android.media.MediaCodecInfo.CodecProfileLevel
  * 交给通过 profile/尺寸/帧率实测的硬件解码器；其他 profile/尺寸/帧率仍严格拒绝。
  */
 @UnstableApi
-internal fun playbackRenderers(context: Context): DefaultRenderersFactory =
-    PlaybackRenderers(context).setEnableDecoderFallback(true)
+internal fun playbackRenderers(
+    context: Context,
+    mode: DecoderMode = DecoderMode.AUTO,
+): DefaultRenderersFactory =
+    PlaybackRenderers(context, mode).setEnableDecoderFallback(true)
 
 internal fun <T> orderVideoDecoders(
     candidates: List<T>,
@@ -72,17 +75,30 @@ internal fun supportsCompatibleHevc(codec: MediaCodecInfo, format: Format): Bool
 internal fun videoDecoderCandidates(
     candidates: List<MediaCodecInfo>,
     format: Format,
+    mode: DecoderMode = DecoderMode.AUTO,
 ): List<MediaCodecInfo> = orderVideoDecoders(
-    candidates.filter {
-        if (it.softwareOnly) supportsSoftwareFormat(it, format)
-        else supportsCompatibleHevc(it, format) || it.isFormatSupported(format)
+    candidates.filter { codec ->
+        if (codec.softwareOnly) supportsSoftwareFormat(codec, format)
+        else supportsCompatibleHevc(codec, format) || codec.isFormatSupported(format)
+    }.let { list ->
+        when (mode) {
+            DecoderMode.HARDWARE -> list.filterNot { it.softwareOnly }
+            DecoderMode.SOFTWARE -> list.filter { it.softwareOnly }
+            else -> list
+        }
     },
     { it.softwareOnly }, { it.hardwareAccelerated }, { it.isFormatSupported(format) },
-) { supportsCompatibleHevc(it, format) }
+).let { ordered ->
+    if (mode == DecoderMode.SOFTWARE_FIRST) {
+        val (software, hardware) = ordered.partition { it.softwareOnly }
+        software + hardware
+    } else ordered
+}
 
 @UnstableApi
 private class PlaybackVideoRenderer(
     builder: MediaCodecVideoRenderer.Builder,
+    private val mode: DecoderMode,
 ) : MediaCodecVideoRenderer(builder) {
     override fun getDecoderInfos(
         mediaCodecSelector: MediaCodecSelector,
@@ -92,6 +108,7 @@ private class PlaybackVideoRenderer(
         val candidates = videoDecoderCandidates(
             super.getDecoderInfos(mediaCodecSelector, format, requiresSecureDecoder),
             format,
+            mode,
         )
         Log.i("HongguoTV", "videoCandidates mime=${format.sampleMimeType} codecs=${format.codecs} " +
             "size=${format.width}x${format.height} decoders=${candidates.joinToString { it.name }}")
@@ -116,7 +133,10 @@ private class PlaybackVideoRenderer(
 }
 
 @UnstableApi
-private class PlaybackRenderers(context: Context) : DefaultRenderersFactory(context) {
+private class PlaybackRenderers(
+    context: Context,
+    private val mode: DecoderMode,
+) : DefaultRenderersFactory(context) {
     override fun buildVideoRenderers(
         context: Context,
         extensionRendererMode: Int,
@@ -136,6 +156,7 @@ private class PlaybackRenderers(context: Context) : DefaultRenderersFactory(cont
                 .setEventHandler(eventHandler)
                 .setEventListener(eventListener)
                 .setMaxDroppedFramesToNotify(MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY)
+                , mode
         )
     }
 }

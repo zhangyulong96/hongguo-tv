@@ -53,4 +53,19 @@ class LatestWriteQueueTest {
         assertTrue(queue.awaitClosed(5, TimeUnit.SECONDS))
         assertEquals(listOf(mapOf("progress" to 2, "favorites" to 8)), committed)
     }
+
+    @Test fun `flushSync commits pending settings on caller thread before returning`() {
+        val committed = mutableListOf<Map<String, Int>>()
+        val caller = Thread.currentThread()
+        var writeThread: Thread? = null
+        val queue = LatestWriteQueue<String, Int>("test-settings", 60_000, write = {
+            writeThread = Thread.currentThread(); committed += it; true
+        })
+        queue.submit(mapOf("playbackSpeed" to 2))
+        queue.flushSync()
+        assertEquals(listOf(mapOf("playbackSpeed" to 2)), committed)
+        assertSame(caller, writeThread)
+        queue.close()
+        assertTrue(queue.awaitClosed(5, TimeUnit.SECONDS))
+    }
 }
