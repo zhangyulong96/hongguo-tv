@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10094,
-  "versionName": "1.0.94",
+  "versionCode": 10095,
+  "versionName": "1.0.95",
   "minSdk": 24,
-  "tag": "kotlin-v1.0.94",
+  "tag": "kotlin-v1.0.95",
   "sourceCommit": "059d9e68be0b1bdae707bf31a5c35800dc1f6ed7",
   "apk": {
-    "name": "hongguotv-kotlin-1.0.94-android7.apk",
-    "size": 3040310,
-    "sha256": "fd9ed0cd073eb7cddb57489fdbd157dc491562bc9ac4a11d2f5fbab08a07f2d4"
+    "name": "hongguotv-kotlin-1.0.95-android7.apk",
+    "size": 3031350,
+    "sha256": "aeca6dc9c8d2ab84315f29251d39ab4c3f6ba564dcbc4843e15925b3e01ab083"
   },
-  "notes": "自有发布通道：修复短剧取流与播放，电视检查更新只读取本仓库 release 分支。"
+  "notes": "回退预置时间线方案恢复稳定自动连播；设置项改为确认键生效，仅左侧分类随焦点切换"
 }
