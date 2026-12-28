@@ -304,6 +304,7 @@ class MainActivity: Activity() {
             if(screen=="player") {
                 if(sleepTimer.poll()) stopForSleep()
                 if(::hud.isInitialized && hud.visibility==View.VISIBLE) updatePlaybackText()
+                syncTimelineEpisode()
                 maybeAdvanceTimelineWindow()
                 maybePrefetch()
                 // 电视固件在 ConcatenatingMediaSource 自动跨段后偶发停在 READY 且缓冲为 0、
@@ -2562,20 +2563,7 @@ class MainActivity: Activity() {
                 override fun onPlaybackParametersChanged(parameters: PlaybackParameters) { if(active()) syncMediaSession() }
                 override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo,newPosition: Player.PositionInfo,reason: Int) {
                     if(!active()) return
-                    if(reason==Player.DISCONTINUITY_REASON_AUTO_TRANSITION && newPosition.mediaItemIndex>oldPosition.mediaItemIndex) {
-                        val advance=newPosition.mediaItemIndex-oldPosition.mediaItemIndex
-                        val next=(episodeIndex+advance).coerceIn(0,data.episodes.lastIndex)
-                        if(next!=episodeIndex) {
-                            episodeIndex=next; requestedId=data.episodes[next].toString()
-                            prefetchAttempts=0; prefetchAttemptAt=0
-                            cancelPrefetch()
-                            saveProgress(); library.flush(); invalidatePage()
-                            if(::playbackTitle.isInitialized) playbackTitle.text="${data.series.title}  ·  第 ${episodeIndex+1} 集"
-                            if(hud.visibility==View.VISIBLE) updatePlaybackText()
-                            startDanmakuFetch()
-                            android.util.Log.i("HongguoTV","Timeline auto transition episode=${episodeIndex+1} item=${newPosition.mediaItemIndex}")
-                        }
-                    }
+                    syncTimelineEpisode()
                     syncMediaSession()
                 }
                 override fun onPlayerError(error: PlaybackException) {
@@ -2666,6 +2654,23 @@ class MainActivity: Activity() {
         prefetchScope?.cancel(); prefetchScope=null
         preparedNext.clear(); prefetchJob?.cancel(true); prefetchJob=null
         closeTransport(prefetchHttp); prefetchHttp=null; prefetchedFor=""
+    }
+    // 自动跨段后以当前 mediaItem 的集 ID 为准同步 episodeIndex 与界面集数，
+    // 不依赖 discontinuity reason，防止集数滞后导致后续窗口追加被媒体 ID 校验拒绝而断链。
+    private fun syncTimelineEpisode() {
+        val p=player ?: return; val data=detail ?: return
+        val concat=playlist ?: return
+        if(concat.size<=1) return
+        val mediaId=p.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        val idx=data.episodes.indexOf(mediaId.toString())
+        if(idx<0 || idx==episodeIndex) return
+        episodeIndex=idx
+        prefetchAttempts=0; prefetchAttemptAt=0
+        cancelPrefetch(); saveProgress(); library.flush(); invalidatePage()
+        if(::playbackTitle.isInitialized) playbackTitle.text="${data.series.title}  ·  第 ${episodeIndex+1} 集"
+        if(::hud.isInitialized && hud.visibility==View.VISIBLE) updatePlaybackText()
+        startDanmakuFetch(); syncMediaSession()
+        android.util.Log.i("HongguoTV","Timeline episode synced to ${episodeIndex+1} item=${p.currentMediaItemIndex}")
     }
     // 滚动窗口：只在自动跨段后稳定播放 3 秒才移除已播完的前置片段，
     // 避开 onPositionDiscontinuity 回调栈里改 timeline 触发的解码卡死。
