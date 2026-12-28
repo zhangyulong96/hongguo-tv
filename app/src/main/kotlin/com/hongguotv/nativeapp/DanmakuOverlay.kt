@@ -60,7 +60,7 @@ class DanmakuOverlay(context: Context) : View(context) {
         val textWidth: Float,
         var x: Float,
         val row: Int,
-        val startAtMs: Long,
+        val startAtMs: Long, // 发射时的播放位置（视频时钟）
     )
 
     /** 待发射队列（按 timeMs 排序，播放位置到达时发射）。 */
@@ -108,6 +108,9 @@ class DanmakuOverlay(context: Context) : View(context) {
     private var playheadMoving = false
     private var playheadAnchorRealtime = 0L
     private var playheadAnchorMs = 0L
+    /** 宿主注入的视频真实时钟（每帧读取，暂停/缓冲/seek/倍速自动对齐）；为空时回退内部外推。 */
+    var playheadProvider: (() -> Long)? = null
+    private var lastPlayheadMs = 0L
 
     // ---------- 宿主接口 ----------
 
@@ -155,6 +158,8 @@ class DanmakuOverlay(context: Context) : View(context) {
         playheadRate = 1f
         playheadAnchorMs = 0
         playheadAnchorRealtime = SystemClock.elapsedRealtime()
+        playheadProvider = null
+        lastPlayheadMs = 0L
         invalidate()
     }
 
@@ -176,43 +181,52 @@ class DanmakuOverlay(context: Context) : View(context) {
     private fun rowBottom(row: Int): Float =
         style.topMarginPx + (row + 1) * style.lineHeightPx
 
-    private fun rowOccupied(row: Int, nowMs: Long, width: Float): Boolean {
+    private fun rowOccupied(row: Int, head: Long, width: Float): Boolean {
         // 行占用：该行最后一条的尾部尚未离开右缘 + 行距余量
         return shots.any { s ->
-            s.row == row && (nowMs - s.startAtMs) * style.speedPxPerSec / 1000f < s.textWidth + style.lineHeightPx * 0.6f
+            s.row == row && (head - s.startAtMs) * style.speedPxPerSec / 1000f < s.textWidth + style.lineHeightPx * 0.6f
         }
     }
 
     override fun onDraw(canvas: Canvas) {
         if (!running) return
         val nowMs = SystemClock.elapsedRealtime()
-        val dt = (nowMs - lastFrameMs).coerceAtLeast(0)
+        val provider = playheadProvider
+        // 视频时钟驱动：弹幕发射、滚动、补位全部跟随 player.currentPosition，
+        // 避免缓冲继续飘、倍速不同步、timeline 自动跨段后弹幕跑偏。
+        val head = provider?.invoke()?.coerceAtLeast(0L) ?: currentPlayhead()
+        val prevHead = lastPlayheadMs
+        lastPlayheadMs = head
+        val dt = if (provider != null) (head - prevHead).coerceIn(0L, 300L) else (nowMs - lastFrameMs).coerceAtLeast(0)
         lastFrameMs = nowMs
+        val moving = playheadMoving && (provider == null || dt > 0L)
         val width = width.toFloat()
         // 字号先于测量设置（发射时要量文本宽，避免用旧档位尺寸测量）
         paint.textSize = style.textSizePx
         strokePaint.textSize = style.textSizePx
 
         // 1. 推进滚动
-        val dx = style.speedPxPerSec * dt / 1000f
+        val dx = if (moving) style.speedPxPerSec * dt / 1000f else 0f
         shots.removeAll { s -> s.x + s.textWidth < -style.lineHeightPx }
         shots.forEach { it.x -= dx }
 
         // 2. 发射到达的真实弹幕
-        val head = currentPlayhead()
+        if (head - prevHead > 1000L) {
+            while (pending.isNotEmpty() && pending.first().timeMs < head - 500L) pending.removeAt(0)
+        }
         while (pending.isNotEmpty() && pending.first().timeMs <= head) {
             val item = pending.removeAt(0)
-            emitShot(item.text, nowMs, width)
+            emitShot(item.text, head, width)
         }
 
         // 3. 循环补位：真实弹幕耗尽或稀疏（下一条 8s 开外）时，从池中轮询回收投放，
         //    冷门剧画面上始终保有弹幕流；节奏随池子大小自适应（池大则密）。
-        if (playheadMoving && pool.isNotEmpty()) {
+        if (moving && pool.isNotEmpty()) {
             val nextRealMs = pending.firstOrNull()?.timeMs ?: Long.MAX_VALUE
             if (head + GAP_FILL_MS < nextRealMs) {
                 if (nextLoopEmitMs <= 0L) nextLoopEmitMs = head
                 if (head >= nextLoopEmitMs) {
-                    emitShot(pool[loopIndex % pool.size], nowMs, width)
+                    emitShot(pool[loopIndex % pool.size], head, width)
                     loopIndex++
                     nextLoopEmitMs = head + loopIntervalMs()
                 }
@@ -234,13 +248,13 @@ class DanmakuOverlay(context: Context) : View(context) {
     }
 
     /** 发射一条弹幕进滚动状态（行全忙时丢弃——短剧弹幕密度低，罕见）。 */
-    private fun emitShot(text: String, nowMs: Long, width: Float) {
+    private fun emitShot(text: String, head: Long, width: Float) {
         val textWidth = paint.measureText(text)
         var row = -1
         for (r in 0 until style.maxRows) {
-            if (!rowOccupied(r, nowMs, width)) { row = r; break }
+            if (!rowOccupied(r, head, width)) { row = r; break }
         }
-        if (row >= 0) shots.add(Shot(text, textWidth, width, row, nowMs))
+        if (row >= 0) shots.add(Shot(text, textWidth, width, row, head))
     }
 
     /** 循环补位投放间隔：池子越大节奏越密，2–6s 自适应。 */

@@ -334,7 +334,7 @@ class MainActivity: Activity() {
                 } else { stallTicks=0; lastStallPos=-1L }
                 danmakuOverlay?.let { overlay ->
                     val p=player
-                    if(p!=null && playbackReady && !playError) overlay.update(p.currentPosition,p.playbackParameters.speed,p.isPlaying)
+                    if(p!=null && playbackReady && !playError) overlay.update(p.currentPosition,p.playbackParameters.speed,p.isPlaying && p.playbackState==Player.STATE_READY)
                 }
                 val now=android.os.SystemClock.elapsedRealtime()
                 if(player?.isPlaying==true && now-lastSaved>5000) { saveProgress(); lastSaved=now }
@@ -2491,7 +2491,7 @@ class MainActivity: Activity() {
             }
             playerView=view; (host ?: root).addView(view,FrameLayout.LayoutParams(-1,-1))
             if(library.danmaku) {
-                danmakuOverlay=DanmakuOverlay(this).apply { restyle(currentDanmakuParams()) }
+                danmakuOverlay=DanmakuOverlay(this).apply { restyle(currentDanmakuParams()); playheadProvider={ player?.currentPosition ?: 0L } }
                 (host ?: root).addView(danmakuOverlay,FrameLayout.LayoutParams(-1,-1))
             }
             hud=column().apply { setPadding(dp(widthDp()*.05f),dp(20),dp(widthDp()*.05f),(resources.displayMetrics.heightPixels*.05f).toInt()); background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(Color.TRANSPARENT,Color.argb(240,Color.red(bg),Color.green(bg),Color.blue(bg)))) }
@@ -2712,7 +2712,7 @@ class MainActivity: Activity() {
         cancelPrefetch(); saveProgress(); library.flush(); invalidatePage()
         if(::playbackTitle.isInitialized) playbackTitle.text="${data.series.title}  ·  第 ${episodeIndex+1} 集"
         if(::hud.isInitialized && hud.visibility==View.VISIBLE) updatePlaybackText()
-        startDanmakuFetch(); syncMediaSession()
+        danmakuOverlay?.shutdown(); startDanmakuFetch(); syncMediaSession()
         android.util.Log.i("HongguoTV","Timeline episode synced to ${episodeIndex+1} item=${p.currentMediaItemIndex}")
     }
     // 滚动窗口：只在自动跨段后稳定播放 3 秒才移除已播完的前置片段，
@@ -2987,7 +2987,7 @@ class MainActivity: Activity() {
         library.danmaku=!library.danmaku
         if(library.danmaku) {
             if(danmakuOverlay==null) {
-                danmakuOverlay=DanmakuOverlay(this).apply { restyle(currentDanmakuParams()) }
+                danmakuOverlay=DanmakuOverlay(this).apply { restyle(currentDanmakuParams()); playheadProvider={ player?.currentPosition ?: 0L } }
                 root.addView(danmakuOverlay,root.indexOfChild(hud.parent as View).coerceAtLeast(1))
                 startDanmakuFetch()
             }
@@ -3030,7 +3030,7 @@ class MainActivity: Activity() {
                     fresh.forEach { seen.add(it.id) }
                     if(fresh.isNotEmpty()) main.post {
                         // 校验同集（generation）且层还在——切集后 overlay 已 shutdown，自然丢弃
-                        if(danmakuOverlay!=null && generation==ticket && screen=="player") danmakuOverlay?.append(fresh.map { it.timeMs to it.text })
+                        if(danmakuOverlay!=null && generation==ticket && (screen=="player" || freeLookActive)) danmakuOverlay?.append(fresh.map { it.timeMs to it.text })
                     }
                     if(page.nextCursorMs<=cursor || page.nextCursorMs<0) {
                         // 游标到头：等播放推进或时长更新（duration 之前是兜底值，READY 后会变大）
