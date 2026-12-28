@@ -295,6 +295,8 @@ class MainActivity: Activity() {
     private var playError=false
     private var lastSaved=0L
     private var quality=""
+    private var stallTicks=0
+    private var lastStallPos=-1L
     private val tick=object: Runnable {
         override fun run() {
             if(!foreground || isDestroyed) return
@@ -302,6 +304,19 @@ class MainActivity: Activity() {
                 if(sleepTimer.poll()) stopForSleep()
                 if(::hud.isInitialized && hud.visibility==View.VISIBLE) updatePlaybackText()
                 maybePrefetch()
+                // 电视固件在 ConcatenatingMediaSource 自动跨段后偶发停在 READY 且缓冲为 0、
+                // 既不报错也不推进；连续 3 秒检测到该状态就重建播放器恢复连播。
+                val p=player
+                if(p!=null && playbackReady && !playError && p.playWhenReady && p.playbackState==Player.STATE_READY) {
+                    val pos=p.currentPosition
+                    if(pos==lastStallPos) stallTicks++ else stallTicks=0
+                    lastStallPos=pos
+                    if(stallTicks>=3) {
+                        stallTicks=0; lastStallPos=-1L
+                        android.util.Log.i("HongguoTV","Stalled after timeline transition, rebuilding episode=${episodeIndex+1}")
+                        playEpisode(episodeIndex,0,true)
+                    }
+                } else { stallTicks=0; lastStallPos=-1L }
                 danmakuOverlay?.let { overlay ->
                     val p=player
                     if(p!=null && playbackReady && !playError) overlay.update(p.currentPosition,p.playbackParameters.speed,p.isPlaying)
@@ -2550,10 +2565,20 @@ class MainActivity: Activity() {
                             prefetchAttempts=0; prefetchAttemptAt=0
                             cancelPrefetch()
                             saveProgress(); library.flush(); invalidatePage()
+                            if(::playbackTitle.isInitialized) playbackTitle.text="${data.series.title}  ·  第 ${episodeIndex+1} 集"
                             if(hud.visibility==View.VISIBLE) updatePlaybackText()
                             startDanmakuFetch()
                             android.util.Log.i("HongguoTV","Timeline auto transition episode=${episodeIndex+1} item=${newPosition.mediaItemIndex}")
-                            main.post { maybePrefetch() }
+                            main.post {
+                                // 滚动窗口：移除已播完的前置片段，始终只保留「当前集 + 下一集」，
+                                // 避免时间线累积到 3 段后不再追加导致连播断链。
+                                val concat=playlist
+                                if(concat!=null && concat.size>1 && (player?.currentMediaItemIndex ?: 0)>0) {
+                                    concat.removeMediaSource(0)
+                                    android.util.Log.i("HongguoTV","Timeline window trimmed to ${concat.size}")
+                                }
+                                maybePrefetch()
+                            }
                         }
                     }
                     syncMediaSession()
@@ -2676,7 +2701,7 @@ class MainActivity: Activity() {
                 }
                 if(preparedNext.complete(ticket,key,prepared)) main.post {
                     val concat=playlist; val p=player
-                    if(concat==null || p==null || concat.size>3 || playlistNextKey==key || p.currentMediaItem?.mediaId!=data.episodes[episodeIndex].toString()) return@post
+                    if(concat==null || p==null || concat.size>2 || playlistNextKey==key || p.currentMediaItem?.mediaId!=data.episodes[episodeIndex].toString()) return@post
                     val detached=preparedNext.detach(key) ?: return@post
                     val refreshUrl: ()->String? = {
                         runCatching { ContentRepository().stream(id,library.maxQuality,type,ahead,speculative=false).url }.getOrNull()
