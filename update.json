@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10085,
-  "versionName": "1.0.85",
+  "versionCode": 10086,
+  "versionName": "1.0.86",
   "minSdk": 24,
-  "tag": "kotlin-v1.0.85",
-  "sourceCommit": "cb1b7c2a192fd2b9a94972632efea6de9053e888",
+  "tag": "kotlin-v1.0.86",
+  "sourceCommit": "9bec9f1a9c0750b5541f70dcdf714d081f67796f",
   "apk": {
-    "name": "hongguotv-kotlin-1.0.85-android7.apk",
-    "size": 3034161,
-    "sha256": "0a1a1cfe04525d989a8679c1c4f78cc8d9eddb7c56bb35a7d46962f0659f982b"
+    "name": "hongguotv-kotlin-1.0.86-android7.apk",
+    "size": 3034108,
+    "sha256": "2dcd299a805d600f4017e69b7a73a842b2cd7637ae4b17ff9e490408657676f2"
   },
-  "notes": "设置改为分类树结构并修复偏好持久化，完善随心看焦点链与竖屏源过滤"
+  "notes": "统一白色焦点选中框，关闭随心看播放窗的系统默认橙红高亮"
 }
