@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10080,
-  "versionName": "1.0.80",
+  "versionCode": 10081,
+  "versionName": "1.0.81",
   "minSdk": 24,
-  "tag": "kotlin-v1.0.80",
-  "sourceCommit": "0d17db5f34ff2c7647fbd9f1887bf9c4971e9058",
+  "tag": "kotlin-v1.0.81",
+  "sourceCommit": "3237e96ae93b7e86f2f1b4a672aa040aae3174d8",
   "apk": {
-    "name": "hongguotv-kotlin-1.0.80-android7.apk",
-    "size": 3102245,
-    "sha256": "80aa6e84433b3c6b0e865e3f771e296d6010bb56122ee2295465a7bc8c99a6c5"
+    "name": "hongguotv-kotlin-1.0.81-android7.apk",
+    "size": 3104841,
+    "sha256": "acabfdfc8a1d19d2fa842e546d8a622ad089ff04be9c7078708ee634c8d337de"
   },
-  "notes": "自有发布通道：播放设置新增「播放诊断」查看实时清晰度、缓冲与实际解码信息；预约页分区与新上线提示；播放首帧超时诊断；延续 HEVC 虚标 L6.2 修复。"
+  "notes": "新增随心看推荐流页（换一批）；设置中新增随心看自动播开关"
 }
