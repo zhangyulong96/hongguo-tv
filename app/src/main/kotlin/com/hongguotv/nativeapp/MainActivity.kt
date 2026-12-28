@@ -296,6 +296,7 @@ class MainActivity: Activity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var controls: LinearLayout
     private var panel=false
+    private var backFromSettings=false
     private var transportPlay: TextView?=null
     private var sleepButton: TextView?=null
     private var speedDialog: AlertDialog?=null
@@ -3240,7 +3241,10 @@ class MainActivity: Activity() {
     private fun goBack() {
         if(!library.isLoaded) { finish(); return }
         when(screen) {
-            "player" -> if(freeLookActive) {
+            "player" -> if(panel || tvTools.showing || speedDialog?.isShowing==true || episodePanel!=null) {
+                // 播放页面的设置/弹窗打开时，返回只关设置，不收 HUD、不退出播放。
+                tvTools.close(); speedDialog?.dismiss(); episodePanel?.dismiss(); hidePanel()
+            } else if(freeLookActive) {
                 if(::hud.isInitialized && hud.visibility==View.VISIBLE && !playError) hidePlaybackOverlay() else exitFreeLook()
             } else if(::hud.isInitialized && hud.visibility==View.VISIBLE && !playError) hidePlaybackOverlay() else returnToDetail()
             "detail" -> if(tab==4) {
@@ -3343,7 +3347,14 @@ class MainActivity: Activity() {
         }
         if(screen=="player") {
             val key=event.keyCode
-            if(key==KeyEvent.KEYCODE_BACK) { if(event.action==KeyEvent.ACTION_UP) goBack(); return true }
+            if(key==KeyEvent.KEYCODE_BACK) {
+                if(event.action==KeyEvent.ACTION_DOWN) backFromSettings=panel || tvTools.showing || speedDialog?.isShowing==true || episodePanel!=null
+                else if(event.action==KeyEvent.ACTION_UP) {
+                    if(backFromSettings) { backFromSettings=false; tvTools.close(); speedDialog?.dismiss(); episodePanel?.dismiss(); hidePanel() }
+                    else goBack()
+                }
+                return true
+            }
             if(key in listOf(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,KeyEvent.KEYCODE_MEDIA_PLAY,KeyEvent.KEYCODE_MEDIA_PAUSE,KeyEvent.KEYCODE_MEDIA_NEXT,KeyEvent.KEYCODE_MEDIA_PREVIOUS,KeyEvent.KEYCODE_MEDIA_STOP,KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,KeyEvent.KEYCODE_MEDIA_REWIND)) {
                 if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0) when(key) {
                     KeyEvent.KEYCODE_MEDIA_PLAY -> requestPlayback(true)
