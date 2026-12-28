@@ -307,16 +307,19 @@ class MainActivity: Activity() {
                 syncTimelineEpisode()
                 maybeAdvanceTimelineWindow()
                 maybePrefetch()
-                // 电视固件在 ConcatenatingMediaSource 自动跨段后偶发停在 READY 且缓冲为 0、
-                // 既不报错也不推进；连续 3 秒检测到该状态就重建播放器恢复连播。
+                // 电视固件在 ConcatenatingMediaSource 滚动窗口追加后偶发停在 READY 或 BUFFERING
+                // 且缓冲为 0、既不报错也不推进；连续 3 秒检测到该状态就重建播放器恢复连播。
                 val p=player
-                if(p!=null && playbackReady && !playError && p.playWhenReady && p.playbackState==Player.STATE_READY) {
+                if(p!=null && playbackReady && !playError && p.playWhenReady && (playlist?.size ?: 0)>1 &&
+                    (p.playbackState==Player.STATE_READY || p.playbackState==Player.STATE_BUFFERING)) {
                     val pos=p.currentPosition
-                    if(kotlin.math.abs(pos-lastStallPos)<=5L) stallTicks++ else stallTicks=0
+                    val frozen=p.playbackState==Player.STATE_READY && kotlin.math.abs(pos-lastStallPos)<=5L
+                    val noBuffer=p.playbackState==Player.STATE_BUFFERING && p.bufferedPosition<=pos+1000L
+                    if(frozen || noBuffer) stallTicks++ else stallTicks=0
                     lastStallPos=pos
                     if(stallTicks>=3) {
                         stallTicks=0; lastStallPos=-1L
-                        android.util.Log.i("HongguoTV","Stalled after timeline transition, rebuilding episode=${episodeIndex+1}")
+                        android.util.Log.i("HongguoTV","Stalled after timeline transition, rebuilding episode=${episodeIndex+1} state=${p.playbackState}")
                         playEpisode(episodeIndex,0,true)
                     }
                 } else { stallTicks=0; lastStallPos=-1L }
