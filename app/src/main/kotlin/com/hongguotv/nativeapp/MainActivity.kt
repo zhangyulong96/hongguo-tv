@@ -290,53 +290,6 @@ class MainActivity: Activity() {
     private var playError=false
     private var lastSaved=0L
     private var quality=""
-    private var transitionFrame: ImageView?=null
-    /** 切集前抓一帧盖住新集首帧前的空窗，避免黑屏/转圈。 */
-    private fun findTextureView(view: android.view.View?): android.view.TextureView? {
-        if(view is android.view.TextureView) return view
-        if(view is android.view.ViewGroup) for(i in 0 until view.childCount) {
-            findTextureView(view.getChildAt(i))?.let { return it }
-        }
-        return null
-    }
-    private fun captureTransitionFrame() {
-        clearTransitionFrame()
-        // PlayerView 在 surface_view 模式下 getVideoSurfaceView() 返回的是 SurfaceView，
-        // 无法抓帧；从视图树里取 TextureView 才能抓到上一集最后一帧。
-        val surface=findTextureView(playerView)
-        if(surface==null || surface.width<=0 || surface.height<=0) {
-            android.util.Log.w("HongguoTV","Transition frame skipped surface=$surface w=${surface?.width} h=${surface?.height}")
-            return
-        }
-        // TextureView.getBitmap(int,int) 是 API 31 新增，电视 Android 9 上会抛
-        // NoSuchMethodError 被 runCatching 吞掉，导致切集无过渡帧直接黑屏；
-        // getBitmap(Bitmap) 自 API 14 可用，但要求 bitmap 不小于 TextureView 尺寸。
-        val bitmap=runCatching {
-            val full=Bitmap.createBitmap(surface.width,surface.height,Bitmap.Config.ARGB_8888)
-            surface.getBitmap(full)
-            val scale=minOf(1f,480f/maxOf(full.width,full.height))
-            val small=Bitmap.createScaledBitmap(full,(full.width*scale).toInt().coerceAtLeast(1),(full.height*scale).toInt().coerceAtLeast(1),true)
-            full.recycle()
-            small
-        }.getOrNull() ?: run {
-            android.util.Log.w("HongguoTV","Transition frame capture failed")
-            return
-        }
-        android.util.Log.i("HongguoTV","Transition frame captured ${bitmap.width}x${bitmap.height}")
-        val view=ImageView(this).apply {
-            scaleType=ImageView.ScaleType.CENTER_CROP
-            setImageBitmap(bitmap)
-            setBackgroundColor(Color.BLACK)
-        }
-        transitionFrame=view
-        val host=if(freeLookActive) freeLookView?.stage else root
-        host?.addView(view,FrameLayout.LayoutParams(-1,-1))
-    }
-    private fun clearTransitionFrame() {
-        val view=transitionFrame ?: return
-        transitionFrame=null
-        view.animate().alpha(0f).setDuration(180).withEndAction { (view.parent as? android.view.ViewGroup)?.removeView(view) }.start()
-    }
     private val tick=object: Runnable {
         override fun run() {
             if(!foreground || isDestroyed) return
@@ -2428,8 +2381,9 @@ class MainActivity: Activity() {
             cancelRecovery(); cancelFirstFrameWatchdog(); cancelPrefetch(); tvTools.close()
             episodePanel?.dismiss(); episodePanel=null; speedDialog?.dismiss(); speedDialog=null
             playerListener?.let { player?.removeListener(it) }; playerListener=null
-            captureTransitionFrame()
-            player?.stop(); player?.clearMediaItems()
+            // 不 stop/clearMediaItems：复用同一个 ExoPlayer + TextureView，
+            // PlayerView.setKeepContentOnPlayerReset(true) 会保留上一帧直到新集首帧，
+            // 既无黑屏也无同步抓帧造成的卡顿。
             video?.close(); video=null; closeTransport(playbackHttp); playbackHttp=null
             main.removeCallbacks(hideHud); main.removeCallbacks(seekRunnable); pendingSeek=null
         } else releasePlayer()
@@ -2453,9 +2407,9 @@ class MainActivity: Activity() {
             if(host==null) root.removeAllViews()
             root.setBackgroundColor(Color.BLACK)
             host?.let { h -> playerView?.let(h::removeView); danmakuOverlay?.let(h::removeView) }
-            val parser=resources.getXml(R.xml.player_view_texture)
-            while(parser.eventType!=org.xmlpull.v1.XmlPullParser.START_TAG && parser.eventType!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT) parser.next()
-            val view=PlayerView(this,android.util.Xml.asAttributeSet(parser)).apply {
+            // 默认 SurfaceView：与系统视频输出走同一条通路，避免 TextureView 合成导致
+            // 部分电视亮度偏暗；切集靠复用同一个 player 保留上一帧，无需抓帧。
+            val view=PlayerView(this).apply {
                 useController=false; resizeMode=frameResizeMode(); isFocusable=false
                 setKeepContentOnPlayerReset(true); setShutterBackgroundColor(Color.BLACK); setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
             }
@@ -2559,7 +2513,6 @@ class MainActivity: Activity() {
                 override fun onRenderedFirstFrame() {
                     if(active() && firstFrame) {
                         firstFrame=false
-                        clearTransitionFrame()
                         maybePrefetch()
                         cancelFirstFrameWatchdog()
                         android.util.Log.i("HongguoTV","Playback first frame episode=${episodeIndex+1} preloaded=${prefetched!=null} reused=$reuse elapsedMs=${android.os.SystemClock.elapsedRealtime()-playbackStarted}")
@@ -2643,12 +2596,11 @@ class MainActivity: Activity() {
     private fun maybePrefetch() {
         val p=player ?: return; val data=detail ?: return
         if(!foreground || !p.isPlaying || playError || sleepStopped || episodeIndex>=data.episodes.lastIndex) return
-        if(transitionFrame!=null) return
         val id=data.episodes[episodeIndex+1]; val quality=library.maxQuality; val key="$id:$quality"; val type=data.contentType
         val ahead=data.episodes.drop(episodeIndex+2).take(2)
         if(preparedNext.isFresh(key) || prefetchJob?.isDone==false) return
         val now=android.os.SystemClock.elapsedRealtime()
-        if(readySince==0L || now-readySince<3000 || p.bufferedPosition-p.currentPosition<5000) return
+        if(readySince==0L || now-readySince<1500 || p.bufferedPosition-p.currentPosition<5000) return
         if(prefetchAttempts>=3 || (prefetchAttempts>0 && now-prefetchAttemptAt<15_000) || connectivity.isActiveNetworkMetered || !networkAvailable()) return
         cancelPrefetch(); prefetchedFor=key; prefetchAttemptAt=now; prefetchAttempts++
         val ticket=preparedNext.begin(key)
@@ -3078,7 +3030,6 @@ class MainActivity: Activity() {
         )
     }
     private fun releasePlayer() {
-        clearTransitionFrame()
         cancelRecovery(); cancelFirstFrameWatchdog(); cancelPrefetch(); mediaSession.deactivate(); tvTools.close()
         val wasForeground=foreground; foreground=false
         val oldPanel=episodePanel; episodePanel=null; oldPanel?.dismiss(); foreground=wasForeground
