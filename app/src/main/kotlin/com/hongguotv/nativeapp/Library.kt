@@ -200,6 +200,11 @@ class Library(context: Context) {
     var autoNext: Boolean
         get() = state().settings.autoNext
         set(value) { if (value != autoNext) { state().settings = state().settings.copy(autoNext = value); put("autoNext", value) } }
+    /** 随心看是否点开即自动播放、播完自动接下一部推荐；仅本机偏好，默认开启。 */
+    var randomAutoplay: Boolean
+        get() = randomAutoplayPref ?: prefs.getBoolean("randomAutoplay", true).also { randomAutoplayPref = it }
+        set(value) { randomAutoplayPref = value; put("randomAutoplay", value) }
+    private var randomAutoplayPref: Boolean? = null
     var danmaku: Boolean
         get() = state().settings.danmaku
         set(value) { if (value != danmaku) { state().settings = state().settings.copy(danmaku = value); put("danmaku", value) } }
