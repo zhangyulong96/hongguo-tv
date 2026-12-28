@@ -130,11 +130,6 @@ internal object TvThemeApplier {
             TvTheme.TEAL -> Color.rgb(45, 79, 72)
             else -> Color.rgb(43, 55, 70)
         }
-        TvStyle.focus = when (effective) {
-            TvTheme.LIGHT -> TvStyle.accent
-            TvTheme.EYE -> TvStyle.accent
-            TvTheme.TEAL -> TvStyle.accent
-            else -> Color.WHITE
-        }
+        TvStyle.focus = Color.WHITE
     }
 }

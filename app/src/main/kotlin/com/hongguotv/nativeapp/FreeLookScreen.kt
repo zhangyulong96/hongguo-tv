@@ -115,6 +115,7 @@ internal class FreeLookScreen(
         stage.isFocusable = true
         stage.isFocusableInTouchMode = true
         stage.isClickable = true
+        if (android.os.Build.VERSION.SDK_INT >= 26) stage.setDefaultFocusHighlightEnabled(false)
         stage.setBackgroundColor(Color.BLACK)
         stage.clipToOutline = true
         stage.contentDescription = "左右换剧，上下切换控件，确定暂停或继续"
