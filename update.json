@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10083,
-  "versionName": "1.0.83",
+  "versionCode": 10084,
+  "versionName": "1.0.84",
   "minSdk": 24,
-  "tag": "kotlin-v1.0.83",
-  "sourceCommit": "80da105d780902cb4a5804c05e3766d4cbbac5e8",
+  "tag": "kotlin-v1.0.84",
+  "sourceCommit": "99fc399fa8f127b426c484eb65e98fa3383a5364",
   "apk": {
-    "name": "hongguotv-kotlin-1.0.83-android7.apk",
-    "size": 3105671,
-    "sha256": "bfd67ac4a915dc28531fdc5b01bdc287bc869d24bb7c539ffe6e306b5639d546"
+    "name": "hongguotv-kotlin-1.0.84-android7.apk",
+    "size": 3118214,
+    "sha256": "07d33b497ac8e5aa19f907ca351f9ee908992d9a003b5b59ae21347ecee99bc2"
   },
-  "notes": "设置新增启动默认页，选项读取现有导航 tab，冷启动直接进入所选页"
+  "notes": "随心看改为单窗口播放流并支持左右换剧与无感切集；新增外观主题（含日出日落自动切换）与解码方式手动切换；设置同步持久化，升级与重启不丢失"
 }
