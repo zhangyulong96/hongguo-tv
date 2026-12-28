@@ -16,8 +16,13 @@ class PreparedSlot<T: Closeable>(private val clock: ()->Long,private val ttl: Lo
     }
     @Synchronized fun take(next: String): T? {
         val result=value?.takeIf { key==next && clock()-readyAt in 0..ttl }
-        if(result!=null) value=null
         clear()
+        return result
+    }
+    /** Transfer ownership without closing the value (e.g. handed to a player timeline). */
+    @Synchronized fun detach(next: String): T? {
+        val result=value?.takeIf { key==next && clock()-readyAt in 0..ttl }
+        value=null; clear()
         return result
     }
     @Synchronized fun isFresh(next: String): Boolean = value!=null && key==next && clock()-readyAt in 0..ttl

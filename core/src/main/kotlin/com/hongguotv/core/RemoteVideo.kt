@@ -10,6 +10,7 @@ import java.io.IOException
 /** One playback stream. No listening socket or local HTTP service. */
 class RemoteVideo(private val http: OkHttpClient, val info: StreamInfo): Closeable {
     @Volatile private var closed=false
+    @Volatile private var urlOverride: String?=null
     private val calls=mutableSetOf<Call>()
     data class Range(val bytes: ByteArray,val total: Long)
     var total: Long=0; private set
@@ -21,7 +22,7 @@ class RemoteVideo(private val http: OkHttpClient, val info: StreamInfo): Closeab
     private fun range(start: Long,end: Long): Range {
         if(closed) throw IOException("播放请求已取消")
         require(start>=0 && end>=start && end-start<8*1024*1024)
-        val request=Request.Builder().url(info.url).header("User-Agent",VendorConstants.VIDEO_UA).header("Referer","https://novel.snssdk.com/").header("Range","bytes=$start-$end").header("Accept-Encoding","identity").build()
+        val request=Request.Builder().url(urlOverride ?: info.url).header("User-Agent",VendorConstants.VIDEO_UA).header("Referer","https://novel.snssdk.com/").header("Range","bytes=$start-$end").header("Accept-Encoding","identity").build()
         val call=http.newCall(request)
         synchronized(calls) { if(closed) throw IOException("播放请求已取消"); calls+=call }
         try {
@@ -75,4 +76,6 @@ class RemoteVideo(private val http: OkHttpClient, val info: StreamInfo): Closeab
         return VideoTracks.videoTrack(prepared.header)
     }
     override fun close() { synchronized(calls) { closed=true; calls.toList().forEach { it.cancel() }; calls.clear() } }
+    /** Replace an expired signed playback URL without dropping the prepared decryption state. */
+    fun updateUrl(url: String) { urlOverride=url }
 }

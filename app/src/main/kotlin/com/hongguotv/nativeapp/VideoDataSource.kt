@@ -8,7 +8,7 @@ import androidx.media3.datasource.DataSpec
 import com.hongguotv.core.RemoteVideo
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-class VideoDataSource(private val video: RemoteVideo): BaseDataSource(true) {
+class VideoDataSource(private val video: RemoteVideo,private val urlRefresh: (() -> String?)? = null): BaseDataSource(true) {
     private var position=0L
     private var remaining=0L
     private var buffer=byteArrayOf()
@@ -24,7 +24,17 @@ class VideoDataSource(private val video: RemoteVideo): BaseDataSource(true) {
     override fun read(target: ByteArray,targetOffset: Int,length: Int): Int {
         if(length==0) return 0
         if(remaining==0L) return C.RESULT_END_OF_INPUT
-        if(offset>=buffer.size) { buffer=video.read(position,minOf(512*1024L,remaining).toInt()); offset=0 }
+        if(offset>=buffer.size) {
+            val chunk=minOf(512*1024L,remaining).toInt()
+            try { buffer=video.read(position,chunk) }
+            catch(e: java.io.IOException) {
+                val refreshed=urlRefresh?.invoke()
+                if(refreshed==null) throw e
+                video.updateUrl(refreshed)
+                buffer=video.read(position,chunk)
+            }
+            offset=0
+        }
         if(buffer.isEmpty()) throw java.io.EOFException("视频分段意外结束")
         val count=minOf(length,buffer.size-offset,remaining.toInt())
         buffer.copyInto(target,targetOffset,offset,offset+count); offset+=count; position+=count; remaining-=count; bytesTransferred(count); return count

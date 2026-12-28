@@ -21,6 +21,7 @@ import androidx.media3.common.*
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.ConcatenatingMediaSource
 import androidx.media3.ui.PlayerView
 import com.hongguotv.core.*
 import java.util.concurrent.Executors
@@ -40,6 +41,10 @@ class MainActivity: Activity() {
     private var prefetchJob: java.util.concurrent.Future<*>?=null
     private var prefetchScope: RequestScope?=null
     private var prefetchedFor=""
+    private var playlist: ConcatenatingMediaSource?=null
+    private var playlistNextKey=""
+    private var pendingNextVideo: RemoteVideo?=null
+    private var pendingNextHttp: okhttp3.OkHttpClient?=null
     private var readySince=0L
     // Verified-downgrade state (upstream 2026-11-14 capability port): the picked tier,
     // its real coded size from the MP4 header, and the full ladder of this episode.
@@ -762,7 +767,7 @@ class MainActivity: Activity() {
             val item=addButton(top,label,index==tab) { switchTab(index) }
             if(leftNav) (item.layoutParams as? LinearLayout.LayoutParams)?.apply { width=-1; bottomMargin=dp(6) }
             fun paint(focused: Boolean) {
-                item.setTextColor(if(focused) bg else if(index==tab) accent else muted)
+                item.setTextColor(if(focused) bg else if(index==tab) white else muted)
                 item.background=rounded(if(focused) TvStyle.focus else if(index==tab) Color.rgb(48,32,29) else Color.TRANSPARENT)
                 item.setTypeface(null,if(focused || index==tab) Typeface.BOLD else Typeface.NORMAL)
             }
@@ -1595,7 +1600,7 @@ class MainActivity: Activity() {
                 gravity=Gravity.CENTER_VERTICAL; setPadding(dp(13),dp(11),dp(13),dp(11))
                 background=rounded(bg)
                 setOnFocusChangeListener { _,focused ->
-                    background=rounded(if(focused) TvStyle.raised else bg,if(focused) accent else Color.TRANSPARENT)
+                    background=rounded(if(focused) TvStyle.raised else bg,if(focused) TvStyle.focus else Color.TRANSPARENT)
                 }
             }
             detail.addView(view,lp(-1,-2).apply { bottomMargin=dp(8) })
@@ -1697,7 +1702,7 @@ class MainActivity: Activity() {
             categoryViews.forEachIndexed { i,v ->
                 v.text="${if(i==settingsCategory) "▾" else "▸"} ${groups[i].first}"
                 v.isSelected=(i==settingsCategory)
-                v.background=rounded(if(v.isFocused || i==settingsCategory) TvStyle.raised else bg,if(v.isFocused || i==settingsCategory) accent else Color.TRANSPARENT)
+                v.background=rounded(if(v.isFocused || i==settingsCategory) TvStyle.raised else bg,if(v.isFocused || i==settingsCategory) TvStyle.focus else Color.TRANSPARENT)
             }
             detail.removeAllViews()
             detail.addView(text(groups[settingsCategory].first,18f).apply { setTypeface(null,Typeface.BOLD); setPadding(0,0,0,dp(12)) })
@@ -1722,7 +1727,7 @@ class MainActivity: Activity() {
             }.apply {
                 gravity=Gravity.CENTER_VERTICAL; setPadding(dp(13),dp(11),dp(13),dp(11))
                 fun paint(focused: Boolean) {
-                    background=rounded(if(focused || index==settingsCategory) TvStyle.raised else bg,if(focused || index==settingsCategory) accent else Color.TRANSPARENT)
+                    background=rounded(if(focused || index==settingsCategory) TvStyle.raised else bg,if(focused || index==settingsCategory) TvStyle.focus else Color.TRANSPARENT)
                 }
                 paint(false)
                 setOnFocusChangeListener { _,focused ->
@@ -1885,7 +1890,7 @@ class MainActivity: Activity() {
             contentDescription="清空搜索历史"
             scaleType=ImageView.ScaleType.FIT_CENTER
             setPadding(dp(7),dp(7),dp(7),dp(7))
-            fun paint(focused: Boolean) { background=rounded(if(focused) TvStyle.raised else Color.TRANSPARENT,if(focused) accent else Color.TRANSPARENT) }
+            fun paint(focused: Boolean) { background=rounded(if(focused) TvStyle.raised else Color.TRANSPARENT,if(focused) TvStyle.focus else Color.TRANSPARENT) }
             paint(false); setOnFocusChangeListener { _,focused -> paint(focused) }
             setOnClickListener { tvTools.confirm("清空搜索历史","清除本机保存的搜索词？",clearHistory) { library.clearSearches(); renderTvHistory() } }
         }
@@ -2373,8 +2378,11 @@ class MainActivity: Activity() {
         val reuse=(screen=="player" || freeLookActive) && player!=null && playerView!=null && !recovering && !playError
         library.setWatched(data.series.id,false)
         val selectedIndex=index.coerceIn(0,data.episodes.lastIndex)
-        val prefetched=if(position==0L && !recovering) preparedNext.take("${data.episodes[selectedIndex]}:${library.maxQuality}") else null
-        val claimedHttp=if(prefetched!=null) prefetchHttp.also { prefetchHttp=null } else null
+        val nextKey="${data.episodes[selectedIndex]}:${library.maxQuality}"
+        val playlistIndex=(playlist?.size ?: 0)-2
+        val timelineReady=reuse && position==0L && !recovering && playlistNextKey==nextKey && playlist!=null && playlistIndex>=0 && (player?.currentMediaItemIndex ?: -1) in playlistIndex..(playlistIndex+1)
+        val prefetched=if(position==0L && !recovering) preparedNext.take(nextKey) ?: pendingNextVideo?.takeIf { playlistNextKey==nextKey }.also { if(it!=null) pendingNextVideo=null } else null
+        val claimedHttp=if(prefetched!=null) (prefetchHttp ?: pendingNextHttp.also { pendingNextHttp=null }) else null
         saveProgress(); library.flush(); invalidatePage(); favoriteMonitor.stop(); releaseCatalogViews(keepNav=freeLookActive)
         if(reuse) {
             cancelRecovery(); cancelFirstFrameWatchdog(); cancelPrefetch(); tvTools.close()
@@ -2388,6 +2396,11 @@ class MainActivity: Activity() {
         } else releasePlayer()
         artwork.cancelPage(clearMemory=true)
         playbackHttp=claimedHttp; video=prefetched
+        if(!timelineReady) {
+            playlistNextKey=""
+            pendingNextVideo?.close(); pendingNextVideo=null
+            closeTransport(pendingNextHttp); pendingNextHttp=null
+        }
         var firstReady=true; var firstFrame=true
         if(!recovering) recovery.reset()
         autoRecovery=false; readySince=0; startPosition=position.coerceAtLeast(0); requestedAutoplay=autoplay
@@ -2437,7 +2450,7 @@ class MainActivity: Activity() {
         stopDanmakuFetch(); danmakuDuration=0
         danmakuOverlay?.shutdown()
         if(library.danmaku && danmakuOverlay!=null) startDanmakuFetch()
-        val requestedId=data.episodes[episodeIndex]; val maxQuality=library.maxQuality; val ticket=generation
+        var requestedId=data.episodes[episodeIndex].toString(); val maxQuality=library.maxQuality; val ticket=generation
         // Batched playback read (2026-11-06 event): pass the next two episodes so one
         // POST covers them; switching then costs no fresh request (the server grants
         // each identity ~1 request per host path - request economy keeps playback alive).
@@ -2473,13 +2486,17 @@ class MainActivity: Activity() {
                 val renderers=playbackRenderers(this,DecoderMode.fromKey(library.decoderMode))
                 ExoPlayer.Builder(this,renderers).setLoadControl(load).build().also {
                     player=it; playerView?.player=it
+                    playerView?.videoSurfaceView?.addOnLayoutChangeListener { v,_,_,_,_,_,_,_,_ ->
+                        android.util.Log.i("HongguoTV","Surface layout ${v.width}x${v.height} valid=${(v as? android.view.SurfaceView)?.holder?.surface?.isValid}")
+                    }
                     it.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),true)
                     it.setHandleAudioBecomingNoisy(true)
                 }
             }
             p.setPlaybackSpeed(library.playbackSpeed)
             val listener=object: Player.Listener {
-                private fun active()=player===p && generation==ticket && p.currentMediaItem?.mediaId==requestedId
+                // 预置时间线自动跨段时 mediaId 会变，不能用 mediaId 过滤掉下一段的播放事件。
+                private fun active()=player===p && generation==ticket
                 override fun onPlaybackStateChanged(state: Int) {
                     if(!active()) return
                     android.util.Log.i("HongguoTV","Player state=$state episode=${episodeIndex+1} playWhenReady=${p.playWhenReady} buffered=${p.bufferedPercentage}%")
@@ -2514,20 +2531,57 @@ class MainActivity: Activity() {
                         firstFrame=false
                         maybePrefetch()
                         cancelFirstFrameWatchdog()
-                        android.util.Log.i("HongguoTV","Playback first frame episode=${episodeIndex+1} preloaded=${prefetched!=null} reused=$reuse elapsedMs=${android.os.SystemClock.elapsedRealtime()-playbackStarted}")
+                        val sv=playerView?.videoSurfaceView
+                        android.util.Log.i("HongguoTV","Playback first frame episode=${episodeIndex+1} preloaded=${prefetched!=null} reused=$reuse elapsedMs=${android.os.SystemClock.elapsedRealtime()-playbackStarted} surface=${sv?.width}x${sv?.height} valid=${(sv as? android.view.SurfaceView)?.holder?.surface?.isValid}")
                     }
+                }
+                override fun onVideoSizeChanged(size: VideoSize) {
+                    if(active()) android.util.Log.i("HongguoTV","Video size episode=${episodeIndex+1} ${size.width}x${size.height} ratio=${size.pixelWidthHeightRatio} rotation=${size.unappliedRotationDegrees}")
                 }
                 override fun onIsPlayingChanged(playing: Boolean) { if(active()) { if(freeLookActive) freeLookView?.setPlaying(playing); if(hud.visibility==View.VISIBLE) showHud(); syncMediaSession() } }
                 override fun onPlaybackParametersChanged(parameters: PlaybackParameters) { if(active()) syncMediaSession() }
-                override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo,newPosition: Player.PositionInfo,reason: Int) { if(active()) syncMediaSession() }
+                override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo,newPosition: Player.PositionInfo,reason: Int) {
+                    if(!active()) return
+                    if(reason==Player.DISCONTINUITY_REASON_AUTO_TRANSITION && newPosition.mediaItemIndex>oldPosition.mediaItemIndex) {
+                        val advance=newPosition.mediaItemIndex-oldPosition.mediaItemIndex
+                        val next=(episodeIndex+advance).coerceIn(0,data.episodes.lastIndex)
+                        if(next!=episodeIndex) {
+                            episodeIndex=next; requestedId=data.episodes[next].toString()
+                            prefetchAttempts=0; prefetchAttemptAt=0
+                            cancelPrefetch()
+                            saveProgress(); library.flush(); invalidatePage()
+                            if(hud.visibility==View.VISIBLE) updatePlaybackText()
+                            startDanmakuFetch()
+                            android.util.Log.i("HongguoTV","Timeline auto transition episode=${episodeIndex+1} item=${newPosition.mediaItemIndex}")
+                            main.post { maybePrefetch() }
+                        }
+                    }
+                    syncMediaSession()
+                }
                 override fun onPlayerError(error: PlaybackException) {
                     android.util.Log.w("HongguoTV","Player error episode=${episodeIndex+1} code=${error.errorCode} msg=${error.message}", error)
                     if(active()) playerFailure(error)
                 }
             }
             playerListener=listener; p.addListener(listener)
-            val source=ProgressiveMediaSource.Factory { VideoDataSource(remote) }.createMediaSource(MediaItem.Builder().setMediaId(requestedId).setUri("hongguotv://episode/$requestedId").setMimeType(MimeTypes.VIDEO_MP4).build())
-            p.setMediaSource(source); if(position>0) p.seekTo(position); p.prepare(); p.playWhenReady=foreground && requestedAutoplay && !pausedForLifecycle && episodePanel==null
+            val refreshUrl: ()->String? = {
+                runCatching { ContentRepository().stream(data.episodes[selectedIndex].toString(),library.maxQuality,data.contentType,emptyList(),speculative=false).url }.getOrNull()
+            }
+            val source=ProgressiveMediaSource.Factory { VideoDataSource(remote,refreshUrl) }.createMediaSource(MediaItem.Builder().setMediaId(requestedId).setUri("hongguotv://episode/$requestedId").setMimeType(MimeTypes.VIDEO_MP4).build())
+            if(timelineReady) {
+                requestedId=data.episodes[selectedIndex].toString()
+                if(p.currentMediaItemIndex==(playlist?.size ?: 0)-2) {
+                    android.util.Log.i("HongguoTV","Seamless timeline switch episode=${episodeIndex+1}")
+                    p.seekToNext()
+                }
+            } else {
+                val concat=ConcatenatingMediaSource().apply { addMediaSource(source) }
+                playlist=concat; playlistNextKey=""
+                p.setMediaSource(concat)
+                if(position>0) p.seekTo(position)
+                p.prepare()
+            }
+            p.playWhenReady=foreground && requestedAutoplay && !pausedForLifecycle && episodePanel==null
             // 电视固件偶发 GRM 解码资源耗尽（AcquireDispBuf no disp buf resource can be used）
             // 时播放器会一直停在缓冲圈且不会触发 onPlayerError；首帧超时给出可操作提示。
             cancelFirstFrameWatchdog()
@@ -2620,8 +2674,21 @@ class MainActivity: Activity() {
                     // main playback just succeeded on (PlaybackRoutes.shared memory).
                     RemoteVideo(http,source.stream(id,quality,type,ahead,speculative=true)).also { remote=it; it.warm() }
                 }
-                if(preparedNext.complete(ticket,key,prepared)) android.util.Log.i("HongguoTV","Next episode prepared near end")
-            } catch(_: Exception) { remote?.close() }
+                if(preparedNext.complete(ticket,key,prepared)) main.post {
+                    val concat=playlist; val p=player
+                    if(concat==null || p==null || concat.size>3 || playlistNextKey==key || p.currentMediaItem?.mediaId!=data.episodes[episodeIndex].toString()) return@post
+                    val detached=preparedNext.detach(key) ?: return@post
+                    val refreshUrl: ()->String? = {
+                        runCatching { ContentRepository().stream(id,library.maxQuality,type,ahead,speculative=false).url }.getOrNull()
+                    }
+                    val nextSource=ProgressiveMediaSource.Factory { VideoDataSource(detached,refreshUrl) }
+                        .createMediaSource(MediaItem.Builder().setMediaId(id).setUri("hongguotv://episode/$id").setMimeType(MimeTypes.VIDEO_MP4).build())
+                    concat.addMediaSource(nextSource)
+                    playlistNextKey=key; pendingNextVideo=detached
+                    pendingNextHttp=prefetchHttp.also { prefetchHttp=null }
+                    android.util.Log.i("HongguoTV","Next episode appended to timeline size=${concat.size}")
+                } else android.util.Log.i("HongguoTV","Next episode prepared near end")
+            } catch(e: Exception) { remote?.close(); android.util.Log.i("HongguoTV","Next episode prefetch failed ${e.javaClass.simpleName}") }
         }
     }
     private fun networkAvailable(): Boolean = connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)==true
@@ -3038,6 +3105,9 @@ class MainActivity: Activity() {
         (playerView?.parent as? android.view.ViewGroup)?.removeView(playerView)
         (danmakuOverlay?.parent as? android.view.ViewGroup)?.removeView(danmakuOverlay)
         video?.close(); video=null; playerView?.player=null; playerView=null; stopDanmakuFetch(); danmakuOverlay?.shutdown(); danmakuOverlay=null; player?.release(); player=null; playbackReady=false; transportPlay=null; sleepButton=null
+        playlist=null; playlistNextKey=""
+        pendingNextVideo?.close(); pendingNextVideo=null
+        closeTransport(pendingNextHttp); pendingNextHttp=null
         closeTransport(playbackHttp); playbackHttp=null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }

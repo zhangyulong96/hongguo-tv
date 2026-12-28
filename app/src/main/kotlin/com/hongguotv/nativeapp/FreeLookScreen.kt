@@ -73,9 +73,9 @@ internal class FreeLookScreen(
     }
 
     private fun paint(b: TextView) {
-        b.background = if (b.isSelected) TvStyle.shape(context, TvStyle.raised, TvStyle.accent, radius = 10) else TvStyle.card(context, b.hasFocus())
-        b.setTextColor(if (b.isSelected || b.hasFocus()) TvStyle.accent else TvStyle.text)
-        b.setTypeface(null, if (b.isSelected) Typeface.BOLD else Typeface.NORMAL)
+        b.background = TvStyle.card(context, b.hasFocus())
+        b.setTextColor(if (b.hasFocus()) TvStyle.focus else TvStyle.text)
+        b.setTypeface(null, if (b.hasFocus()) Typeface.BOLD else Typeface.NORMAL)
     }
 
     init {
