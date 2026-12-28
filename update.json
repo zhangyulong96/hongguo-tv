@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10098,
-  "versionName": "1.0.98",
+  "versionCode": 10099,
+  "versionName": "1.0.99",
   "minSdk": 24,
-  "tag": "kotlin-v1.0.98",
+  "tag": "kotlin-v1.0.99",
   "sourceCommit": "b2e9efecfa21c2dc2a3debb0daf4832cea96336d",
   "apk": {
-    "name": "hongguotv-kotlin-1.0.98-android7.apk",
-    "size": 3031687,
-    "sha256": "318346ad8f85fe06a6b98d2a319c25c8181179d04aff4724f888aa0b517f2727"
+    "name": "hongguotv-kotlin-1.0.99-android7.apk",
+    "size": 3031675,
+    "sha256": "0091ac32c71026c74713ad42f8ed64a8261b9cc4bb802b7fe2b52a5d72a09712"
   },
-  "notes": "回退预置时间线，恢复稳定自动连播；选中态统一白色；补充画面诊断日志"
+  "notes": "随心看分类按钮改为纯焦点高亮，无焦点时不再显示选中框"
 }
