@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10091,
-  "versionName": "1.0.91",
+  "versionCode": 10092,
+  "versionName": "1.0.92",
   "minSdk": 24,
-  "tag": "kotlin-v1.0.91",
+  "tag": "kotlin-v1.0.92",
   "sourceCommit": "059d9e68be0b1bdae707bf31a5c35800dc1f6ed7",
   "apk": {
-    "name": "hongguotv-kotlin-1.0.91-android7.apk",
-    "size": 3031953,
-    "sha256": "9b640cecf630b51e30ff653077e66a45bc299ac884e5a03f9a7a9693e6ca3959"
+    "name": "hongguotv-kotlin-1.0.92-android7.apk",
+    "size": 3031916,
+    "sha256": "a8c5e51819f8f8259b0616ce1fb41d4dc47e7ef3e654f4486d5811113668ac23"
   },
   "notes": "自有发布通道：修复短剧取流与播放，电视检查更新只读取本仓库 release 分支。"
 }
