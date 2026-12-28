@@ -2381,7 +2381,7 @@ class MainActivity: Activity() {
             cancelRecovery(); cancelFirstFrameWatchdog(); cancelPrefetch(); tvTools.close()
             episodePanel?.dismiss(); episodePanel=null; speedDialog?.dismiss(); speedDialog=null
             playerListener?.let { player?.removeListener(it) }; playerListener=null
-            // 不 stop/clearMediaItems：复用同一个 ExoPlayer + TextureView，
+            // 不 stop/clearMediaItems：复用同一个 ExoPlayer + SurfaceView，
             // PlayerView.setKeepContentOnPlayerReset(true) 会保留上一帧直到新集首帧，
             // 既无黑屏也无同步抓帧造成的卡顿。
             video?.close(); video=null; closeTransport(playbackHttp); playbackHttp=null
@@ -2470,7 +2470,7 @@ class MainActivity: Activity() {
             attemptedQuality=opened.info.qualityValue
             currentTrack=opened.track; currentTier=opened.info; currentTiers=opened.tiers
             val p=player ?: run {
-                val load=DefaultLoadControl.Builder().setBufferDurationsMs(15000,30000,1000,2000).setTargetBufferBytes(12*1024*1024).build()
+                val load=DefaultLoadControl.Builder().setBufferDurationsMs(12000,30000,500,1000).setTargetBufferBytes(12*1024*1024).build()
                 val renderers=playbackRenderers(this,DecoderMode.fromKey(library.decoderMode))
                 ExoPlayer.Builder(this,renderers).setLoadControl(load).build().also {
                     player=it; playerView?.player=it
@@ -2528,7 +2528,7 @@ class MainActivity: Activity() {
             }
             playerListener=listener; p.addListener(listener)
             val source=ProgressiveMediaSource.Factory { VideoDataSource(remote) }.createMediaSource(MediaItem.Builder().setMediaId(requestedId).setUri("hongguotv://episode/$requestedId").setMimeType(MimeTypes.VIDEO_MP4).build())
-            p.setMediaSource(source); p.seekTo(position.coerceAtLeast(0)); p.prepare(); p.playWhenReady=foreground && requestedAutoplay && !pausedForLifecycle && episodePanel==null
+            p.setMediaSource(source); if(position>0) p.seekTo(position); p.prepare(); p.playWhenReady=foreground && requestedAutoplay && !pausedForLifecycle && episodePanel==null
             // 电视固件偶发 GRM 解码资源耗尽（AcquireDispBuf no disp buf resource can be used）
             // 时播放器会一直停在缓冲圈且不会触发 onPlayerError；首帧超时给出可操作提示。
             cancelFirstFrameWatchdog()
