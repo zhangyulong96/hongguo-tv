@@ -292,10 +292,22 @@ class MainActivity: Activity() {
     private var quality=""
     private var transitionFrame: ImageView?=null
     /** 切集前抓一帧盖住新集首帧前的空窗，避免黑屏/转圈。 */
+    private fun findTextureView(view: android.view.View?): android.view.TextureView? {
+        if(view is android.view.TextureView) return view
+        if(view is android.view.ViewGroup) for(i in 0 until view.childCount) {
+            findTextureView(view.getChildAt(i))?.let { return it }
+        }
+        return null
+    }
     private fun captureTransitionFrame() {
         clearTransitionFrame()
-        val surface=playerView?.videoSurfaceView as? android.view.TextureView ?: return
-        if(surface.width<=0 || surface.height<=0) return
+        // PlayerView 在 surface_view 模式下 getVideoSurfaceView() 返回的是 SurfaceView，
+        // 无法抓帧；从视图树里取 TextureView 才能抓到上一集最后一帧。
+        val surface=findTextureView(playerView)
+        if(surface==null || surface.width<=0 || surface.height<=0) {
+            android.util.Log.w("HongguoTV","Transition frame skipped surface=$surface w=${surface?.width} h=${surface?.height}")
+            return
+        }
         // TextureView.getBitmap(int,int) 是 API 31 新增，电视 Android 9 上会抛
         // NoSuchMethodError 被 runCatching 吞掉，导致切集无过渡帧直接黑屏；
         // getBitmap(Bitmap) 自 API 14 可用，但要求 bitmap 不小于 TextureView 尺寸。
@@ -1625,11 +1637,14 @@ class MainActivity: Activity() {
         tree.addView(categoriesCol,lp(dp(300),-2).apply { rightMargin=dp(16) })
         tree.addView(detail,lp(0,-2).apply { weight=1f })
         parent.addView(tree)
-        fun setting(label: String,action: ()->Unit): TextView {
+        fun setting(label: String,focusToggle: (()->Unit)?=null,action: ()->Unit): TextView {
             val view=button(label,onClick=action).apply {
                 gravity=Gravity.CENTER_VERTICAL; setPadding(dp(13),dp(11),dp(13),dp(11))
                 background=rounded(bg)
-                setOnFocusChangeListener { _,focused -> background=rounded(if(focused) TvStyle.raised else bg,if(focused) accent else Color.TRANSPARENT) }
+                setOnFocusChangeListener { _,focused ->
+                    background=rounded(if(focused) TvStyle.raised else bg,if(focused) accent else Color.TRANSPARENT)
+                    if(focused) focusToggle?.invoke()
+                }
             }
             detail.addView(view,lp(-1,-2).apply { bottomMargin=dp(8) })
             return view
@@ -1645,32 +1660,32 @@ class MainActivity: Activity() {
                 lateinit var decoderModeButton: TextView
                 decoderModeButton=setting("解码方式  ·  ${DecoderMode.fromKey(library.decoderMode).label}") { showDecoderModePicker(decoderModeButton,false) }.apply { tag="decoder-mode" }
                 lateinit var autoNextButton: TextView
-                autoNextButton=setting("自动连播  ·  ${if(library.autoNext) "开启" else "关闭"}") {
+                autoNextButton=setting("自动连播  ·  ${if(library.autoNext) "开启" else "关闭"}",focusToggle={
                     library.autoNext=!library.autoNext
                     autoNextButton.text="自动连播  ·  ${if(library.autoNext) "开启" else "关闭"}"
-                }
+                }) {}
                 listOf(qualityButton,defaultSpeed,frame,decoderModeButton,autoNextButton)
             },
             "随心看" to {
                 lateinit var randomAutoplayButton: TextView
-                randomAutoplayButton=setting("随心看自动播  ·  ${if(library.randomAutoplay) "开启" else "关闭"}") {
+                randomAutoplayButton=setting("随心看自动播  ·  ${if(library.randomAutoplay) "开启" else "关闭"}",focusToggle={
                     library.randomAutoplay=!library.randomAutoplay
                     randomAutoplayButton.text="随心看自动播  ·  ${if(library.randomAutoplay) "开启" else "关闭"}"
-                }
+                }) {}
                 lateinit var recommendPortraitButton: TextView
-                recommendPortraitButton=setting("推荐竖屏播放的源  ·  ${if(library.recommendPortrait) "开启" else "关闭"}") {
+                recommendPortraitButton=setting("推荐竖屏播放的源  ·  ${if(library.recommendPortrait) "开启" else "关闭"}",focusToggle={
                     library.recommendPortrait=!library.recommendPortrait
                     if(library.recommendPortrait) portraitSkipped.clear()
                     recommendPortraitButton.text="推荐竖屏播放的源  ·  ${if(library.recommendPortrait) "开启" else "关闭"}"
-                }
+                }) {}
                 listOf(randomAutoplayButton,recommendPortraitButton)
             },
             "弹幕" to {
                 lateinit var danmakuButton: TextView
-                danmakuButton=setting("弹幕  ·  ${if(library.danmaku) "开启" else "关闭"}") {
+                danmakuButton=setting("弹幕  ·  ${if(library.danmaku) "开启" else "关闭"}",focusToggle={
                     library.danmaku=!library.danmaku
                     danmakuButton.text="弹幕  ·  ${if(library.danmaku) "开启" else "关闭"}"
-                }
+                }) {}
                 lateinit var danmakuStyleButton: TextView
                 danmakuStyleButton=setting("弹幕样式  ·  ${danmakuStyleSummary()}") { showDanmakuStylePicker(danmakuStyleButton,false) }
                 listOf(danmakuButton,danmakuStyleButton)
@@ -1758,7 +1773,10 @@ class MainActivity: Activity() {
                     background=rounded(if(focused || index==settingsCategory) TvStyle.raised else bg,if(focused || index==settingsCategory) accent else Color.TRANSPARENT)
                 }
                 paint(false)
-                setOnFocusChangeListener { _,focused -> paint(focused); selectionPreview?.blank() }
+                setOnFocusChangeListener { _,focused ->
+                    paint(focused); selectionPreview?.blank()
+                    if(focused && settingsCategory!=index) { settingsCategory=index; renderCategory() }
+                }
             }.also { categoriesCol.addView(it,lp(-1,-2).apply { bottomMargin=dp(8) }) }
         }
         renderCategory()
@@ -2435,7 +2453,8 @@ class MainActivity: Activity() {
             if(host==null) root.removeAllViews()
             root.setBackgroundColor(Color.BLACK)
             host?.let { h -> playerView?.let(h::removeView); danmakuOverlay?.let(h::removeView) }
-            val parser=resources.getXml(R.xml.player_view_texture); parser.next()
+            val parser=resources.getXml(R.xml.player_view_texture)
+            while(parser.eventType!=org.xmlpull.v1.XmlPullParser.START_TAG && parser.eventType!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT) parser.next()
             val view=PlayerView(this,android.util.Xml.asAttributeSet(parser)).apply {
                 useController=false; resizeMode=frameResizeMode(); isFocusable=false
                 setKeepContentOnPlayerReset(true); setShutterBackgroundColor(Color.BLACK); setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
