@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10099,
-  "versionName": "1.0.99",
+  "versionCode": 10100,
+  "versionName": "1.0.100",
   "minSdk": 24,
-  "tag": "kotlin-v1.0.99",
+  "tag": "kotlin-v1.0.100",
   "sourceCommit": "b2e9efecfa21c2dc2a3debb0daf4832cea96336d",
   "apk": {
-    "name": "hongguotv-kotlin-1.0.99-android7.apk",
-    "size": 3031675,
-    "sha256": "0091ac32c71026c74713ad42f8ed64a8261b9cc4bb802b7fe2b52a5d72a09712"
+    "name": "hongguotv-kotlin-1.0.100-android7.apk",
+    "size": 3040896,
+    "sha256": "93caed2e2dcd80c80694040f0ada5e4a0623eb7ec945c29794a84c2998d0e046"
   },
-  "notes": "随心看分类按钮改为纯焦点高亮，无焦点时不再显示选中框"
+  "notes": "恢复无缝时间线方案并修复停住不切集：去掉第二段媒体ID过滤，自动跨段同步剧集状态，支持持续追加时间线"
 }
