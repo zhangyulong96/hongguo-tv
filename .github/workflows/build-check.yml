@@ -17,4 +17,4 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: 核心 JVM 测试 + 应用代码编译
-        run: ./gradlew :core:test :app:compileDebugKotlin --no-daemon --console=plain
+        run: bash ./gradlew :core:test :app:compileDebugKotlin --no-daemon --console=plain
