@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10107,
-  "versionName": "1.1.7",
+  "versionCode": 10108,
+  "versionName": "1.1.8",
   "minSdk": 24,
-  "tag": "kotlin-v1.1.7",
-  "sourceCommit": "7c149eac1e70231c9cb242ed19e4f1631ef36d20",
+  "tag": "kotlin-v1.1.8",
+  "sourceCommit": "86e961c9a7a8e60bdab4723dc85134bdb46f86a1",
   "apk": {
-    "name": "hongguotv-kotlin-1.1.7-android7.apk",
-    "size": 3041950,
-    "sha256": "4aa97c515ee7fafdbe9ee30542950497ceb3e8edfab0c0a772682a78c637fe8c"
+    "name": "hongguotv-kotlin-1.1.8-android7.apk",
+    "size": 3044485,
+    "sha256": "1a562cd39342a647963a375481ecc504de1f5af42f7f80e54b3b8f5572e97f8c"
   },
-  "notes": "自有发布通道：修复短剧取流与播放，电视检查更新只读取本仓库 release 分支。"
+  "notes": "随心看左右切换预取相邻剧详情与首集流缓存，切剧不等待；倍速移出播放设置并置于暂停后；弹幕设置改为播放页原生滑动条"
 }
