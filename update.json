@@ -2,14 +2,14 @@
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
   "versionCode": 10100,
-  "versionName": "1.0.100",
+  "versionName": "1.1.0",
   "minSdk": 24,
-  "tag": "kotlin-v1.0.100",
+  "tag": "kotlin-v1.1.0",
   "sourceCommit": "b2e9efecfa21c2dc2a3debb0daf4832cea96336d",
   "apk": {
-    "name": "hongguotv-kotlin-1.0.100-android7.apk",
-    "size": 3040896,
-    "sha256": "93caed2e2dcd80c80694040f0ada5e4a0623eb7ec945c29794a84c2998d0e046"
+    "name": "hongguotv-kotlin-1.1.0-android7.apk",
+    "size": 3040864,
+    "sha256": "bf1ca96158203f45012432a5c95b720220cdf5fc1e6538ef713f9b7c5ba7c096"
   },
-  "notes": "恢复无缝时间线方案并修复停住不切集：去掉第二段媒体ID过滤，自动跨段同步剧集状态，支持持续追加时间线"
+  "notes": "无缝时间线连播正式版：自动跨段同步剧集状态、持续追加下一集，消除停住不切集；随心看分类纯焦点高亮"
 }
