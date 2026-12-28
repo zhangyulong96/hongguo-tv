@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10096,
-  "versionName": "1.0.96",
+  "versionCode": 10097,
+  "versionName": "1.0.97",
   "minSdk": 24,
-  "tag": "kotlin-v1.0.96",
+  "tag": "kotlin-v1.0.97",
   "sourceCommit": "b2e9efecfa21c2dc2a3debb0daf4832cea96336d",
   "apk": {
-    "name": "hongguotv-kotlin-1.0.96-android7.apk",
-    "size": 3040634,
-    "sha256": "ce33f340fb858b4f9974ba7c2fd682a04eb10bb2bd9af58c64d09de0ae47987b"
+    "name": "hongguotv-kotlin-1.0.97-android7.apk",
+    "size": 3040724,
+    "sha256": "dc87498063371992ffb835f0c7135a73e542a8810e835a20b6598dd8a7864350"
   },
-  "notes": "恢复无缝切集并修复持续自动连播：预置时间线可持续追加，切集事件不再被过滤；补充视频尺寸与表面诊断日志"
+  "notes": "选中态与焦点框统一白色；补充无缝预取失败日志"
 }
