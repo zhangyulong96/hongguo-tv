@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.graphics.Color
+import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.*
@@ -77,6 +78,7 @@ class MainActivity: Activity() {
      * suppresses that auto-switch until the rebuild restores focus on the grid.
      */
     private var rebuildingGrid=false
+    private var buildingNav=false
     /** Refresh button + status line for the global short/comic drama tabs. */
     private var tabRefresh: View?=null
     private var tabSubtitle: TextView?=null
@@ -202,6 +204,8 @@ class MainActivity: Activity() {
     private var freeLookIndex=0
     private var freeLookCategory: ContentType?=null
     private var freeLookTicket=0
+    /** 已识别为竖屏播放源、在「不推荐竖屏源」模式下跳过的剧集 id（会话内记忆）。 */
+    private val portraitSkipped=mutableSetOf<String>()
     /** 自动主题每 10 分钟复核一次日出日落，跨过日出/日落即时换肤。 */
     private val themeCheck=object: Runnable {
         override fun run() {
@@ -292,7 +296,21 @@ class MainActivity: Activity() {
         clearTransitionFrame()
         val surface=playerView?.videoSurfaceView as? android.view.TextureView ?: return
         if(surface.width<=0 || surface.height<=0) return
-        val bitmap=runCatching { surface.getBitmap(320,180) }.getOrNull() ?: return
+        // TextureView.getBitmap(int,int) 是 API 31 新增，电视 Android 9 上会抛
+        // NoSuchMethodError 被 runCatching 吞掉，导致切集无过渡帧直接黑屏；
+        // getBitmap(Bitmap) 自 API 14 可用，但要求 bitmap 不小于 TextureView 尺寸。
+        val bitmap=runCatching {
+            val full=Bitmap.createBitmap(surface.width,surface.height,Bitmap.Config.ARGB_8888)
+            surface.getBitmap(full)
+            val scale=minOf(1f,480f/maxOf(full.width,full.height))
+            val small=Bitmap.createScaledBitmap(full,(full.width*scale).toInt().coerceAtLeast(1),(full.height*scale).toInt().coerceAtLeast(1),true)
+            full.recycle()
+            small
+        }.getOrNull() ?: run {
+            android.util.Log.w("HongguoTV","Transition frame capture failed")
+            return
+        }
+        android.util.Log.i("HongguoTV","Transition frame captured ${bitmap.width}x${bitmap.height}")
         val view=ImageView(this).apply {
             scaleType=ImageView.ScaleType.CENTER_CROP
             setImageBitmap(bitmap)
@@ -312,7 +330,7 @@ class MainActivity: Activity() {
             if(!foreground || isDestroyed) return
             if(screen=="player") {
                 if(sleepTimer.poll()) stopForSleep()
-                if(hud.visibility==View.VISIBLE) updatePlaybackText()
+                if(::hud.isInitialized && hud.visibility==View.VISIBLE) updatePlaybackText()
                 maybePrefetch()
                 danmakuOverlay?.let { overlay ->
                     val p=player
@@ -349,13 +367,15 @@ class MainActivity: Activity() {
     }
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        val createT0=android.os.SystemClock.elapsedRealtime()
+        fun stamp(step: String)=android.util.Log.i("HongguoTV","onCreate $step ${android.os.SystemClock.elapsedRealtime()-createT0}ms")
         // 播放形态记忆（上游 41ba81c）：恢复上次成功的「路径 × 签名」组合，成功后写回。
         // 平台 2026-11 在 GET/POST × v5/Argus 六种形态间反复切，跨重启记住能省掉
         // 每次冷启动从头试错的那几次空响应（配额敏感时表现为「换集卡住」）。
         initPlaybackShape()
         // 播放接口热更新（2026-11-24）：画像 / 路径 / medusa 常量都能远端下发，
         // 平台再换参数时不必重新发版（详见 core/PlaybackConfig.kt）。
-        initPlaybackConfig()
+        initPlaybackConfig(); stamp("playbackConfig")
         window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         library=Library(this); TvThemeApplier.apply(TvTheme.fromKey(library.visualTheme))
         artwork=ArtworkLoader(this); tvTools=TvTools(this); root=FrameLayout(this).apply { setBackgroundColor(bg) }; setContentView(root)
@@ -363,7 +383,8 @@ class MainActivity: Activity() {
         tab=tabLabels.indexOf(library.startTabLabel).coerceAtLeast(0)
         // Decoder capability probe + learned runtime failures (upstream 2026-11-14 port).
         // TV boxes over-report AVC sizes; the log line makes a TV screenshot diagnostic.
-        CodecCapabilities.init(this); CodecCapabilities.logDeviceCapabilities()
+        // 解码能力日志要枚举 MediaCodecList，约 370ms，移到后台线程避免拖慢首屏。
+        CodecCapabilities.init(this); io.execute { CodecCapabilities.logDeviceCapabilities() }; stamp("codec")
         cloudAccount=AccountController(this,library) { remote ->
             // Cloud resume: mirror the account checkpoint into local progress, then the
             // detail page's resume path picks it up (episode + position) automatically.
@@ -378,8 +399,9 @@ class MainActivity: Activity() {
         runCatching { connectivity.registerDefaultNetworkCallback(networkCallback); networkRegistered=true }
         favoriteMonitor=FavoriteMonitor(library,repository) { refreshFavoriteLabels() }
         mediaSession=TvMediaSession(this,{ if(foreground && screen=="player") requestPlayback(true) },{ if(foreground && screen=="player") requestPlayback(false) },{ position -> if(foreground && screen=="player") seekTo(position) },{ direction -> skipEpisode(direction) },{ if(foreground && screen=="player") returnToDetail() })
+        stamp("components")
         message(base(),"正在读取本机记录…")
-        loadLibrary()
+        loadLibrary(); stamp("loadLibraryPosted")
     }
     /** 播放形态记忆（上游 41ba81c）：恢复上次成功的一条，并把它写回偏好。 */
     private fun initPlaybackShape() {        val prefs=getSharedPreferences("native-playback-v1", MODE_PRIVATE)
@@ -447,13 +469,14 @@ class MainActivity: Activity() {
     private fun invalidatePage() {
         generation++; cancelWork(); artwork.cancelPage(); loadingMore=false
     }
-    private fun releaseCatalogViews() {
+    private fun releaseCatalogViews(keepNav: Boolean=false) {
         if(discardHomePosition) discardHomePosition=false
         else homeScreen?.let { homePosition=it.capturePosition() }
         catalogScroll?.let { scrollPositions[catalogPageKey]=it.scrollY }
         catalogBody=null; gridList=null; gridScroll=null; gridCards.clear(); gridFlatIndex.clear(); gridLoadingRow=null
         homeScreen=null; selectionPreview=null; catalogScroll=null; settingsScroll=null
-        nav.clear(); rankButtons.clear(); rankTitle=null
+        if(!keepNav) nav.clear()
+        rankButtons.clear(); rankTitle=null
         historyManage=null; rankRefresh=null; rankSubtitle=null; collectionBack=null; favoriteBadges.clear()
         favoriteStatus=null; favoriteCheck=null; tabRefresh=null; tabSubtitle=null; tabStatus=null
         themeButtons.clear(); themeScroll=null
@@ -560,6 +583,7 @@ class MainActivity: Activity() {
         try { releaseCatalogViews(); showCatalog() } finally { rebuildingGrid=false }
     }
     private fun switchTab(next: Int) {
+        android.util.Log.i("HongguoTV","switchTab from=$tab to=$next navSwitchFocus=$navSwitchFocus buildingNav=$buildingNav")
         if(next==tab) return
         closeFreeLook()
         leaveCollection(); homeResetDone=false; discardHomePosition=false
@@ -605,7 +629,7 @@ class MainActivity: Activity() {
         work({ repository.home(1,type) }, { result ->
             randomLoading=false
             library.cacheHome(type,result.items,result.hasMore)
-            if(tab==5 && freeLookActive) { randomItems=randomFeed.pick(randomPool()); showFreeLook() }
+            if(tab==5 && freeLookActive) { randomItems=randomFeed.pick(randomPool()); showCatalog() }
         }, { randomLoading=false })
     }
     private fun refreshRandomBatch() {
@@ -616,31 +640,36 @@ class MainActivity: Activity() {
     }
     private fun freeLookQueue(): List<Series> {
         val hidden=library.hidden()
-        return randomItems.filter { it.id !in hidden && !it.id.startsWith("reservation:") }
+        return randomItems.filter { it.id !in hidden && !it.id.startsWith("reservation:") && (library.recommendPortrait || it.id !in portraitSkipped) }
     }
-    /** 官方随心看形态：进入 tab 5 直接落在播放窗口，左右换剧、自动连播。 */
-    private fun showFreeLook(focusStage: Boolean=true) {
-        freeLookTicket++; invalidatePage(); releaseCatalogViews(); freeLookActive=true; screen="player"
+    /** 随心看作为 tab 5 的页面内容：保留顶部导航栏，播放窗口在 tab 页内，左右换剧、自动连播。 */
+    private fun showFreeLook(container: LinearLayout?=null, focusNav: Boolean=false) {
+        // 不在这里调 releaseCatalogViews()：showCatalog 已重建了顶部导航栏，
+        // 重复调用会清空 nav 列表，导致随心看焦点无法落到 nav[5] 或 stage。
+        freeLookTicket++; invalidatePage(); freeLookActive=true; screen="catalog"
         if(randomItems.isEmpty()) refreshRandomBatch()
         if(freeLookView==null) {
             val view=FreeLookScreen(this,::loadCover,
                 onCategory={ type ->
                     if(freeLookCategory!=type) {
-                        freeLookCategory=type; freeLookIndex=0; randomItems=emptyList(); refreshRandomBatch(); showFreeLook()
+                        freeLookCategory=type; freeLookIndex=0; randomItems=emptyList(); refreshRandomBatch(); showCatalog()
                     }
                 },
-                onRefresh={ randomItems=emptyList(); refreshRandomBatch(); freeLookIndex=0; showFreeLook() },
+                onRefresh={ randomItems=emptyList(); refreshRandomBatch(); freeLookIndex=0; showCatalog() },
                 onOpenFull={ detail?.series?.let { closeFreeLook(); openDetail(it,resume=false) } },
                 onFavorite={ detail?.series?.let { library.toggle(it); freeLookView?.updateFavorite(library.favorite(it.id)) } },
             )
-            freeLookView=view; root.removeAllViews(); root.addView(view,FrameLayout.LayoutParams(-1,-1))
+            freeLookView=view
         }
+        val host=container ?: run { showCatalog(); return }
+        (freeLookView?.parent as? android.view.ViewGroup)?.removeView(freeLookView)
+        host.addView(freeLookView,LinearLayout.LayoutParams(-1,0).apply { weight=1f })
+        freeLookView?.setNavUpId(nav.getOrNull(tab)?.id ?: View.NO_ID)
         freeLookView?.setCategory(freeLookCategory)
         val items=freeLookQueue()
         if(items.isEmpty()) {
             freeLookView?.describe(null,0,0,0,false,library.randomAutoplay,"正在准备随心看…")
             ensureRandomPool()
-            if(focusStage) freeLookView?.focusStage()
             return
         }
         freeLookIndex=freeLookIndex.coerceIn(0,items.lastIndex)
@@ -648,7 +677,8 @@ class MainActivity: Activity() {
         if(detail?.series?.id==series.id && player!=null && playbackReady) {
             freeLookView?.describe(series,detail?.episodes?.size ?: 0,freeLookIndex,items.size,library.favorite(series.id),library.randomAutoplay)
         } else startFreeLook(series)
-        if(focusStage) freeLookView?.focusStage()
+        // 进入随心看时焦点停在顶部「随心看」按钮，按「下键」才进入下方播放窗口，
+        // 这样左右仍可继续切换其他 tab，不会一进来就被播放窗口吃掉方向键。
     }
     private fun startFreeLook(series: Series,autoplay: Boolean=library.randomAutoplay) {
         if(series.id.startsWith("reservation:")) return
@@ -681,7 +711,7 @@ class MainActivity: Activity() {
     private fun closeFreeLook() {
         if(!freeLookActive && freeLookView==null) return
         freeLookActive=false; freeLookView=null; freeLookTicket++
-        saveProgress(); library.flush(); invalidatePage(); releasePlayer(); root.removeAllViews()
+        saveProgress(); library.flush(); invalidatePage(); releasePlayer()
     }
     private fun exitFreeLook() {
         closeFreeLook(); resetHomeState(); switchTab(0)
@@ -702,15 +732,10 @@ class MainActivity: Activity() {
         else -> if(tab==7) library.favorites() else if(tab==9) cloudAccount.reservationsAllSeries() else library.history().map { it.series }
     }
     private fun showCatalog(load: Boolean=false,focusNav: Boolean=false,focusType: Boolean=false) {
+        val catT0=android.os.SystemClock.elapsedRealtime()
         notifyNewlyOnline()
         initialCatalogPending=false; restoreStoppedPage=false; pendingDetail=null
-        if(tab==5 && collection==null) { showFreeLook(); return }
         var fetch=load
-        if(tab==5 && collection==null) {
-            fetch=false
-            if(randomItems.isEmpty()) refreshRandomBatch()
-            else { catalog=randomItems; hasMore=false; ranking=null }
-        }
         // Session cache (10 min TTL): a fresh cached list renders directly without
         // re-fetching — tab/board switching feels instant. Manual refresh clears it.
         if(fetch && page==1 && collection==null) {
@@ -744,7 +769,19 @@ class MainActivity: Activity() {
                 homeAi=library.cachedHome(ContentType.AI)?.items ?: emptyList()
             }
         }
-        invalidatePage(); screen="catalog"; releaseCatalogViews(); val container=base()
+        invalidatePage(); screen="catalog"; releaseCatalogViews(); buildingNav=true; val outer=base()
+        val leftNav=library.navPosition=="left"
+        val container: LinearLayout
+        val top: LinearLayout
+        if(leftNav) {
+            val body=row().apply { gravity=Gravity.TOP }
+            outer.addView(body,lp(-1,-1))
+            val rail=column().apply { setPadding(dp(6),dp(8),dp(6),dp(8)); background=rounded(surface) }
+            body.addView(rail,lp(dp(140),-1).apply { rightMargin=dp(8) })
+            top=rail
+            container=column().apply { setPadding(dp(8),0,0,0) }
+            body.addView(container,lp(0,-1).apply { weight=1f })
+        } else { container=outer; top=row().apply { setPadding(0,0,0,dp(8)) } }
         // Entering the reservation tab pulls the phone's reservation list (throttled
         // inside); entering either local shelf (favorites/history/reservations) re-syncs
         // the account when the last pull is stale: phone-side favorites/watch progress
@@ -752,13 +789,13 @@ class MainActivity: Activity() {
         if(tab==9) cloudAccount.refreshReservationsUpcoming()
         if(tab==7 || tab==8 || tab==9) cloudAccount.syncIfStale()
         if(foreground && library.isLoaded && !favoriteMonitor.running) main.post { if(foreground && screen=="catalog") favoriteMonitor.check() }
-        val top=row().apply { setPadding(0,0,0,dp(8)) }
         val brand=row()
         brand.addView(ImageView(this).apply { setImageResource(com.hongguotv.nativeapp.R.drawable.app_logo_transparent) },lp(dp(28),dp(28)).apply { rightMargin=dp(9) })
         brand.addView(text("红果",22f).apply { typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL) })
         top.addView(brand,lp(dp(120),dp(44)))
         tabLabels.forEachIndexed { index,label ->
             val item=addButton(top,label,index==tab) { switchTab(index) }
+            if(leftNav) (item.layoutParams as? LinearLayout.LayoutParams)?.apply { width=-1; bottomMargin=dp(6) }
             fun paint(focused: Boolean) {
                 item.setTextColor(if(focused) bg else if(index==tab) accent else muted)
                 item.background=rounded(if(focused) TvStyle.focus else if(index==tab) Color.rgb(48,32,29) else Color.TRANSPARENT)
@@ -773,11 +810,34 @@ class MainActivity: Activity() {
                 // no OK press needed. The focused nav button keeps focus (no jump).
                 // Suppressed during in-place grid rebuilds (infinite scroll): focus is
                 // only passing through the nav bar while the grid swaps its views.
-                if(focused && index!=tab && !rebuildingGrid) { navSwitchFocus=true; switchTab(index); navSwitchFocus=false }
+                if(focused && index!=tab && !rebuildingGrid && !buildingNav) { navSwitchFocus=true; switchTab(index); navSwitchFocus=false }
+                if(focused && index==0 && tab!=0) android.util.Log.i("HongguoTV","nav0 autoFocus tab=$tab buildingNav=$buildingNav navSwitchFocus=$navSwitchFocus")
             }; nav+=item
         }
-        container.addView(top)
-        container.addView(View(this).apply { setBackgroundColor(TvStyle.outline) },lp(-1,dp(1)).apply { bottomMargin=dp(6) })
+        if(!leftNav) {
+            container.addView(top)
+            container.addView(View(this).apply { setBackgroundColor(TvStyle.outline) },lp(-1,dp(1)).apply { bottomMargin=dp(6) })
+        }
+        buildingNav=false
+        android.util.Log.i("HongguoTV","showCatalog navBuilt tab=$tab ${android.os.SystemClock.elapsedRealtime()-catT0}ms")
+        // Attach 时系统会把焦点自动给第一个 nav 按钮（首页），非首页 tab 上
+        // 这会立刻触发 switchTab(0) 跳回首页；清掉误得的焦点，由各分支重新定位。
+        if(tab!=0 && nav.getOrNull(0)?.isFocused==true) nav[0].clearFocus()
+        if(tab==5) {
+            showFreeLook(container,focusNav)
+            android.util.Log.i("HongguoTV","showCatalog tab5 navCount=${nav.size} focusNav=$focusNav")
+            // 焦点默认停在顶部「随心看」按钮：左右继续切 tab，按「下键」进入播放窗口，
+            // 不默认进入播放窗口，避免一进来方向键就被换剧/切集吃掉。
+            nav.getOrNull(tab)?.apply {
+                if(!leftNav) nextFocusDownId=freeLookView?.stage?.id ?: View.NO_ID
+                else freeLookView?.stage?.nextFocusLeftId=id
+                post {
+                    val ok=requestFocus()
+                    android.util.Log.i("HongguoTV","FreeLook navFocus ok=$ok attached=$isAttachedToWindow rootFocus=${root.hasFocus()}")
+                }
+            }
+            return
+        }
         if(tab==10) {
             // The settings scroll is tracked so the back key can snap it to the top.
             val scroll=ScrollView(this); settingsScroll=scroll; val body=column(); scroll.addView(body); container.addView(scroll,lp(-1,0).apply { weight=1f })
@@ -1451,7 +1511,10 @@ class MainActivity: Activity() {
             // Focus left every shelf card (nav bar / refresh / more): collapse the row.
             { preview.blank() })
         homeScreen=home; body.addView(home,lp(-1,0).apply { weight=1f })
-        home.render(homeShelves(),catalogFocus,!focusNav && !focusType,null,homePosition)
+        val shelves=homeShelves()
+        val renderT0=android.os.SystemClock.elapsedRealtime()
+        home.render(shelves,catalogFocus,!focusNav && !focusType,null,homePosition)
+        android.util.Log.i("HongguoTV","Home render shelves=${shelves.size} ${android.os.SystemClock.elapsedRealtime()-renderT0}ms")
         home.refresh.text=if(loading) if(homeFromCache) "已显示上次内容 · 正在更新热门…" else "正在更新热门…" else "刷新热门"
         home.refresh.setOnClickListener { invalidateCatalogCache(); showCatalog(true) }
         nav.forEach { it.nextFocusDownId=home.firstId() }
@@ -1552,97 +1615,156 @@ class MainActivity: Activity() {
             }
         }
     }
+    private var settingsCategory=0
     private fun settings(parent: LinearLayout) {
         parent.addView(text("按你的习惯播放",25f).apply { typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL); setPadding(0,dp(15),0,dp(7)) })
         parent.addView(text("偏好自动保存，下一部剧继续使用。",13f,muted).apply { setPadding(0,0,0,dp(18)) })
-        val groups=row().apply { gravity=Gravity.TOP }
-        val playback=column(); val device=column()
-        listOf(playback,device).forEachIndexed { i,group ->
-            group.setPadding(dp(16),dp(16),dp(16),dp(16)); group.background=rounded(surface)
-            groups.addView(group,lp(0,-2).apply { weight=1f; if(i==0) rightMargin=dp(16) })
-        }
-        parent.addView(groups)
-        fun heading(group: LinearLayout,title: String,subtitle: String) {
-            group.addView(text(title,18f).apply { setTypeface(null,Typeface.BOLD) })
-            group.addView(text(subtitle,12f,muted).apply { setPadding(0,dp(5),0,dp(15)) })
-        }
-        fun setting(group: LinearLayout,label: String,action: ()->Unit): TextView {
+        val tree=row().apply { gravity=Gravity.TOP }
+        val categoriesCol=column().apply { setPadding(dp(12),dp(12),dp(12),dp(12)); background=rounded(surface) }
+        val detail=column().apply { setPadding(dp(16),dp(16),dp(16),dp(16)); background=rounded(surface) }
+        tree.addView(categoriesCol,lp(dp(300),-2).apply { rightMargin=dp(16) })
+        tree.addView(detail,lp(0,-2).apply { weight=1f })
+        parent.addView(tree)
+        fun setting(label: String,action: ()->Unit): TextView {
             val view=button(label,onClick=action).apply {
                 gravity=Gravity.CENTER_VERTICAL; setPadding(dp(13),dp(11),dp(13),dp(11))
                 background=rounded(bg)
                 setOnFocusChangeListener { _,focused -> background=rounded(if(focused) TvStyle.raised else bg,if(focused) accent else Color.TRANSPARENT) }
             }
-            group.addView(view,lp(-1,-2).apply { bottomMargin=dp(8) })
+            detail.addView(view,lp(-1,-2).apply { bottomMargin=dp(8) })
             return view
         }
-        heading(playback,"播放偏好","所有剧集共用，播放中也可调整")
-        lateinit var visualThemeButton: TextView
-        visualThemeButton=setting(playback,"外观主题  ·  ${visualThemeSummary()}") { showThemePicker(visualThemeButton) }.apply { tag="visual-theme" }
-        heading(device,"片单与设备","保管记录，保持应用更新")
-        lateinit var qualityButton: TextView
-        qualityButton=setting(playback,"默认清晰度  ·  ${library.maxQuality}P") { showQualityPicker(qualityButton,false) }
-        lateinit var defaultSpeed: TextView
-        defaultSpeed=setting(playback,"默认倍速  ·  ${PlaybackSpeed.label(library.playbackSpeed)}") { showSpeedPicker(defaultSpeed,false) }
-        lateinit var frame: TextView
-        frame=setting(playback,"画面模式  ·  ${library.frameMode.label}") { showFramePicker(frame,false) }
-        lateinit var decoderModeButton: TextView
-        decoderModeButton=setting(playback,"解码方式  ·  ${DecoderMode.fromKey(library.decoderMode).label}") { showDecoderModePicker(decoderModeButton,false) }.apply { tag="decoder-mode" }
-        lateinit var autoNextButton: TextView
-        autoNextButton=setting(playback,"自动连播  ·  ${if(library.autoNext) "开启" else "关闭"}") {
-            library.autoNext=!library.autoNext
-            autoNextButton.text="自动连播  ·  ${if(library.autoNext) "开启" else "关闭"}"
-        }
-        lateinit var randomAutoplayButton: TextView
-        randomAutoplayButton=setting(playback,"随心看自动播  ·  ${if(library.randomAutoplay) "开启" else "关闭"}") {
-            library.randomAutoplay=!library.randomAutoplay
-            randomAutoplayButton.text="随心看自动播  ·  ${if(library.randomAutoplay) "开启" else "关闭"}"
-        }
-        lateinit var danmakuButton: TextView
-        danmakuButton=setting(playback,"弹幕  ·  ${if(library.danmaku) "开启" else "关闭"}") {
-            library.danmaku=!library.danmaku
-            danmakuButton.text="弹幕  ·  ${if(library.danmaku) "开启" else "关闭"}"
-        }
-        lateinit var danmakuStyleButton: TextView
-        danmakuStyleButton=setting(playback,"弹幕样式  ·  ${danmakuStyleSummary()}") { showDanmakuStylePicker(danmakuStyleButton,false) }
-        lateinit var account: TextView
-        lateinit var startTab: TextView
-        startTab=setting(device,"启动默认页  ·  ${library.startTabLabel}") {
-            tvTools.choose("启动默认页",tabLabels,startTab,{ index ->
-                library.startTabLabel=tabLabels[index]
-                startTab.text="启动默认页  ·  ${tabLabels[index]}"
-            })
-        }
-        account=setting(device,"红果账号  ·  ${cloudAccount.accountLabel}") { cloudAccount.show() }
-        lateinit var backup: TextView
-        backup=setting(device,"手机备份与恢复") {
-            runCatching { LibraryBackup.encode(library.snapshot()) }.onSuccess { encoded ->
-                tvTools.libraryTransfer(encoded,backup) { data,restoreSettings ->
-                    favoriteMonitor.stop(); library.restore(data,restoreSettings)
-                    tabState.clear(); tabFocus.clear(); catalogFocus=""; page=1
-                    showCatalog(); favoriteMonitor.check()
-                    Toast.makeText(this,"记录已合并恢复",Toast.LENGTH_LONG).show()
+        val groups: List<Pair<String,() -> List<TextView>>> = listOf(
+            "播放" to {
+                lateinit var qualityButton: TextView
+                qualityButton=setting("默认清晰度  ·  ${library.maxQuality}P") { showQualityPicker(qualityButton,false) }
+                lateinit var defaultSpeed: TextView
+                defaultSpeed=setting("默认倍速  ·  ${PlaybackSpeed.label(library.playbackSpeed)}") { showSpeedPicker(defaultSpeed,false) }
+                lateinit var frame: TextView
+                frame=setting("画面模式  ·  ${library.frameMode.label}") { showFramePicker(frame,false) }
+                lateinit var decoderModeButton: TextView
+                decoderModeButton=setting("解码方式  ·  ${DecoderMode.fromKey(library.decoderMode).label}") { showDecoderModePicker(decoderModeButton,false) }.apply { tag="decoder-mode" }
+                lateinit var autoNextButton: TextView
+                autoNextButton=setting("自动连播  ·  ${if(library.autoNext) "开启" else "关闭"}") {
+                    library.autoNext=!library.autoNext
+                    autoNextButton.text="自动连播  ·  ${if(library.autoNext) "开启" else "关闭"}"
                 }
-            }.onFailure { tvTools.info("无法生成备份","本机记录暂时无法导出，请重试。",backup) }
+                listOf(qualityButton,defaultSpeed,frame,decoderModeButton,autoNextButton)
+            },
+            "随心看" to {
+                lateinit var randomAutoplayButton: TextView
+                randomAutoplayButton=setting("随心看自动播  ·  ${if(library.randomAutoplay) "开启" else "关闭"}") {
+                    library.randomAutoplay=!library.randomAutoplay
+                    randomAutoplayButton.text="随心看自动播  ·  ${if(library.randomAutoplay) "开启" else "关闭"}"
+                }
+                lateinit var recommendPortraitButton: TextView
+                recommendPortraitButton=setting("推荐竖屏播放的源  ·  ${if(library.recommendPortrait) "开启" else "关闭"}") {
+                    library.recommendPortrait=!library.recommendPortrait
+                    if(library.recommendPortrait) portraitSkipped.clear()
+                    recommendPortraitButton.text="推荐竖屏播放的源  ·  ${if(library.recommendPortrait) "开启" else "关闭"}"
+                }
+                listOf(randomAutoplayButton,recommendPortraitButton)
+            },
+            "弹幕" to {
+                lateinit var danmakuButton: TextView
+                danmakuButton=setting("弹幕  ·  ${if(library.danmaku) "开启" else "关闭"}") {
+                    library.danmaku=!library.danmaku
+                    danmakuButton.text="弹幕  ·  ${if(library.danmaku) "开启" else "关闭"}"
+                }
+                lateinit var danmakuStyleButton: TextView
+                danmakuStyleButton=setting("弹幕样式  ·  ${danmakuStyleSummary()}") { showDanmakuStylePicker(danmakuStyleButton,false) }
+                listOf(danmakuButton,danmakuStyleButton)
+            },
+            "外观与导航" to {
+                lateinit var visualThemeButton: TextView
+                visualThemeButton=setting("外观主题  ·  ${visualThemeSummary()}") { showThemePicker(visualThemeButton) }.apply { tag="visual-theme" }
+                lateinit var startTab: TextView
+                startTab=setting("启动默认页  ·  ${library.startTabLabel}") {
+                    tvTools.choose("启动默认页",tabLabels,startTab,{ index ->
+                        library.startTabLabel=tabLabels[index]
+                        startTab.text="启动默认页  ·  ${tabLabels[index]}"
+                    })
+                }
+                lateinit var navPositionButton: TextView
+                navPositionButton=setting("导航栏位置  ·  ${if(library.navPosition=="left") "左侧" else "上侧"}") {
+                    tvTools.choose("导航栏位置",listOf("上侧","左侧"),navPositionButton,{ index ->
+                        library.navPosition=if(index==0) "top" else "left"
+                        navPositionButton.text="导航栏位置  ·  ${if(index==0) "上侧" else "左侧"}"
+                        showCatalog()
+                    })
+                }
+                listOf(visualThemeButton,startTab,navPositionButton)
+            },
+            "账号与数据" to {
+                val account=setting("红果账号  ·  ${cloudAccount.accountLabel}") { cloudAccount.show() }
+                lateinit var backup: TextView
+                backup=setting("手机备份与恢复") {
+                    runCatching { LibraryBackup.encode(library.snapshot()) }.onSuccess { encoded ->
+                        tvTools.libraryTransfer(encoded,backup) { data,restoreSettings ->
+                            favoriteMonitor.stop(); library.restore(data,restoreSettings)
+                            tabState.clear(); tabFocus.clear(); catalogFocus=""; page=1
+                            showCatalog(); favoriteMonitor.check()
+                            Toast.makeText(this,"记录已合并恢复",Toast.LENGTH_LONG).show()
+                        }
+                    }.onFailure { tvTools.info("无法生成备份","本机记录暂时无法导出，请重试。",backup) }
+                }
+                lateinit var hidden: TextView
+                hidden=setting("恢复隐藏推荐  ·  ${library.hidden().size} 部") {
+                    library.unhideAll(); hidden.text="恢复隐藏推荐  ·  0 部"; Toast.makeText(this,"热门推荐已恢复",Toast.LENGTH_SHORT).show()
+                }
+                listOf(account,backup,hidden)
+            },
+            "关于" to {
+                lateinit var updates: TextView
+                updates=setting("版本与更新  ·  ${BuildConfig.VERSION_NAME}") { updater.show(updates) }
+                val license=setting("开源许可") {
+                    AlertDialog.Builder(this).setTitle("开源许可").setMessage("红果TV以 GPL-3.0 发布。\n派生自 N3urda/hongguoTV（GPL-3.0），接口链路参考 HongguoTV-Phone-TV-NoAds（Kotlin 重写），内容协议与加密处理移植自 drpys（22261ad）。\nAndroidX Media3 / OkHttp：Apache-2.0\nKotlin：Apache-2.0\nBouncy Castle：MIT\n完整源码和许可证见本仓库。").setPositiveButton("关闭",null).show()
+                }
+                listOf(updates,license)
+            }
+        )
+        settingsCategory=settingsCategory.coerceIn(0,groups.lastIndex)
+        lateinit var categoryViews: List<TextView>
+        lateinit var detailItems: List<TextView>
+        fun renderCategory() {
+            categoryViews.forEachIndexed { i,v ->
+                v.text="${if(i==settingsCategory) "▾" else "▸"} ${groups[i].first}"
+                v.isSelected=(i==settingsCategory)
+                v.background=rounded(if(v.isFocused || i==settingsCategory) TvStyle.raised else bg,if(v.isFocused || i==settingsCategory) accent else Color.TRANSPARENT)
+            }
+            detail.removeAllViews()
+            detail.addView(text(groups[settingsCategory].first,18f).apply { setTypeface(null,Typeface.BOLD); setPadding(0,0,0,dp(12)) })
+            detailItems=groups[settingsCategory].second()
+            categoryViews.forEachIndexed { i,v ->
+                v.nextFocusUpId=categoryViews.getOrNull(i-1)?.id ?: nav[tab].id
+                v.nextFocusDownId=categoryViews.getOrNull(i+1)?.id ?: v.id
+                v.nextFocusLeftId=v.id
+                v.nextFocusRightId=detailItems.firstOrNull()?.id ?: v.id
+            }
+            detailItems.forEachIndexed { i,v ->
+                v.nextFocusUpId=detailItems.getOrNull(i-1)?.id ?: categoryViews[settingsCategory].id
+                v.nextFocusDownId=detailItems.getOrNull(i+1)?.id ?: v.id
+                v.nextFocusLeftId=categoryViews[settingsCategory].id
+                v.nextFocusRightId=v.id
+            }
+            nav.forEach { it.nextFocusDownId=categoryViews[settingsCategory].id }
         }
-        lateinit var hidden: TextView
-        hidden=setting(device,"恢复隐藏推荐  ·  ${library.hidden().size} 部") {
-            library.unhideAll(); hidden.text="恢复隐藏推荐  ·  0 部"; Toast.makeText(this,"热门推荐已恢复",Toast.LENGTH_SHORT).show()
+        categoryViews=groups.mapIndexed { index,(title,_) ->
+            button("${if(index==settingsCategory) "▾" else "▸"} $title",selected=(index==settingsCategory)) {
+                if(settingsCategory!=index) { settingsCategory=index; renderCategory() }
+            }.apply {
+                gravity=Gravity.CENTER_VERTICAL; setPadding(dp(13),dp(11),dp(13),dp(11))
+                fun paint(focused: Boolean) {
+                    background=rounded(if(focused || index==settingsCategory) TvStyle.raised else bg,if(focused || index==settingsCategory) accent else Color.TRANSPARENT)
+                }
+                paint(false)
+                setOnFocusChangeListener { _,focused -> paint(focused); selectionPreview?.blank() }
+            }.also { categoriesCol.addView(it,lp(-1,-2).apply { bottomMargin=dp(8) }) }
         }
-        lateinit var updates: TextView
-        updates=setting(device,"版本与更新  ·  ${BuildConfig.VERSION_NAME}") { updater.show(updates) }
-        val license=setting(device,"开源许可") {
-            AlertDialog.Builder(this).setTitle("开源许可").setMessage("红果TV以 GPL-3.0 发布。\n派生自 N3urda/hongguoTV（GPL-3.0），接口链路参考 HongguoTV-Phone-TV-NoAds（Kotlin 重写），内容协议与加密处理移植自 drpys（22261ad）。\nAndroidX Media3 / OkHttp：Apache-2.0\nKotlin：Apache-2.0\nBouncy Castle：MIT\n完整源码和许可证见本仓库。").setPositiveButton("关闭",null).show()
-        }
-        val left=listOf(visualThemeButton,qualityButton,defaultSpeed,frame,decoderModeButton,autoNextButton,randomAutoplayButton,danmakuButton,danmakuStyleButton); val right=listOf(startTab,account,backup,hidden,updates,license)
-        listOf(left,right).forEach { items -> items.forEachIndexed { index,view ->
-            view.nextFocusUpId=items.getOrNull(index-1)?.id ?: nav[tab].id
-            view.nextFocusDownId=items.getOrNull(index+1)?.id ?: view.id
-        } }
-        left.forEachIndexed { i,v -> v.nextFocusLeftId=v.id; v.nextFocusRightId=right[i.coerceAtMost(right.lastIndex)].id }
-        right.forEachIndexed { i,v -> v.nextFocusLeftId=left[i.coerceAtMost(left.lastIndex)].id; v.nextFocusRightId=v.id }
-        nav.forEach { it.nextFocusDownId=visualThemeButton.id }
+        renderCategory()
         parent.addView(text("红果TV v${BuildConfig.VERSION_NAME} by Dong    ·    收藏与进度保存在本机",12f,muted).apply { setPadding(dp(2),dp(18),0,dp(10)) })
-        visualThemeButton.requestFocus()
+        val initial=categoryViews[settingsCategory]
+        initial.post { initial.requestFocus() }
     }
 
     private fun visualThemeSummary(): String {
@@ -2283,7 +2405,7 @@ class MainActivity: Activity() {
         val selectedIndex=index.coerceIn(0,data.episodes.lastIndex)
         val prefetched=if(position==0L && !recovering) preparedNext.take("${data.episodes[selectedIndex]}:${library.maxQuality}") else null
         val claimedHttp=if(prefetched!=null) prefetchHttp.also { prefetchHttp=null } else null
-        saveProgress(); library.flush(); invalidatePage(); favoriteMonitor.stop(); releaseCatalogViews()
+        saveProgress(); library.flush(); invalidatePage(); favoriteMonitor.stop(); releaseCatalogViews(keepNav=freeLookActive)
         if(reuse) {
             cancelRecovery(); cancelFirstFrameWatchdog(); cancelPrefetch(); tvTools.close()
             episodePanel?.dismiss(); episodePanel=null; speedDialog?.dismiss(); speedDialog=null
@@ -2299,7 +2421,8 @@ class MainActivity: Activity() {
         if(!recovering) recovery.reset()
         autoRecovery=false; readySince=0; startPosition=position.coerceAtLeast(0); requestedAutoplay=autoplay
         if(autoplay) sleepStopped=false
-        screen="player"; episodeIndex=selectedIndex; group=episodeIndex/20
+        if(!freeLookActive) screen="player"
+        episodeIndex=selectedIndex; group=episodeIndex/20
         panel=false; playError=false; playbackReady=false; quality=""; pausedForLifecycle=!autoplay
         // A fresh episode resets the downgrade budget; an auto-downgrade retry keeps it.
         if(!autoDowngrade) autoDowngrades=0
@@ -2311,7 +2434,7 @@ class MainActivity: Activity() {
             val host=if(freeLookActive) freeLookView?.stage else null
             if(host==null) root.removeAllViews()
             root.setBackgroundColor(Color.BLACK)
-            host?.removeAllViews()
+            host?.let { h -> playerView?.let(h::removeView); danmakuOverlay?.let(h::removeView) }
             val parser=resources.getXml(R.xml.player_view_texture); parser.next()
             val view=PlayerView(this,android.util.Xml.asAttributeSet(parser)).apply {
                 useController=false; resizeMode=frameResizeMode(); isFocusable=false
@@ -2328,7 +2451,11 @@ class MainActivity: Activity() {
             progressBar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply { max=1000; progressTintList=android.content.res.ColorStateList.valueOf(accent); progressBackgroundTintList=android.content.res.ColorStateList.valueOf(surface) }; hud.addView(progressBar,lp(-1,dp(4)))
             hud.addView(text("确认 暂停/播放    ↑↓ 上/下一集    "+(if(freeLookActive) "左右 换剧    " else "左右 快退/快进    ")+"菜单 设置    返回 收起 / 退出",13f,muted).apply { setPadding(0,dp(12),0,0) })
             controls=column().apply { setPadding(0,dp(12),0,0); visibility=View.GONE }; hud.addView(controls)
-            root.addView(ScrollView(this).apply { isVerticalScrollBarEnabled=false; addView(hud) },FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
+            root.addView(ScrollView(this).apply {
+                isVerticalScrollBarEnabled=false
+                visibility=if(freeLookActive) View.GONE else View.VISIBLE
+                addView(hud)
+            },FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
         }
         playbackTitle.text="${data.series.title}  ·  第 ${episodeIndex+1} 集"
         playbackText.text="正在获取播放地址…"; progressBar.progress=0; progressBar.visibility=View.VISIBLE; hidePlaybackOverlay()
@@ -2356,6 +2483,14 @@ class MainActivity: Activity() {
                     supportsTrack={ it==null || CodecCapabilities.supports(it) })
                 ?: throw java.io.IOException("没有电视可播放的清晰度，请稍后再试或选择其他剧集")
         }, { opened ->
+            // 默认不推荐竖屏播放的源：在拿到真实清晰度尺寸后识别，直接跳过并换下一部。
+            if(freeLookActive && !library.recommendPortrait && opened.info.width>0 && opened.info.height>opened.info.width) {
+                portraitSkipped.add(data.series.id)
+                android.util.Log.i("HongguoTV","FreeLook skip portrait ${data.series.title} ${opened.info.width}x${opened.info.height}")
+                runCatching { opened.video.close() }
+                moveFreeLook(1)
+                return@work
+            }
             val remote=opened.video
             video=remote
             quality=if(opened.info.qualityValue>maxQuality) "${opened.info.quality}（兼容资源）" else opened.info.quality
@@ -2410,7 +2545,7 @@ class MainActivity: Activity() {
                         android.util.Log.i("HongguoTV","Playback first frame episode=${episodeIndex+1} preloaded=${prefetched!=null} reused=$reuse elapsedMs=${android.os.SystemClock.elapsedRealtime()-playbackStarted}")
                     }
                 }
-                override fun onIsPlayingChanged(playing: Boolean) { if(active()) { if(hud.visibility==View.VISIBLE) showHud(); syncMediaSession() } }
+                override fun onIsPlayingChanged(playing: Boolean) { if(active()) { if(freeLookActive) freeLookView?.setPlaying(playing); if(hud.visibility==View.VISIBLE) showHud(); syncMediaSession() } }
                 override fun onPlaybackParametersChanged(parameters: PlaybackParameters) { if(active()) syncMediaSession() }
                 override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo,newPosition: Player.PositionInfo,reason: Int) { if(active()) syncMediaSession() }
                 override fun onPlayerError(error: PlaybackException) {
@@ -2584,6 +2719,7 @@ class MainActivity: Activity() {
         android.util.Log.w("HongguoTV","Playback failure: ${problem.javaClass.simpleName}"+(if(problem is PlaybackException) " code=${problem.errorCodeName}" else ""))
     }
     private fun hidePlaybackOverlay() {
+        if(!::hud.isInitialized) return
         main.removeCallbacks(hideHud)
         panel=false; controls.visibility=View.GONE; controls.clearFocus(); hud.visibility=View.GONE
     }
@@ -2673,35 +2809,32 @@ class MainActivity: Activity() {
         main.removeCallbacks(seekRunnable); main.postDelayed(seekRunnable,250); updatePlaybackText(); showHud()
     }
     private fun showPanel() {
-        if(playError) return
+        if(playError || freeLookActive) return
         panel=true; showHud(); controls.visibility=View.VISIBLE; controls.removeAllViews()
-        val transport=row(); controls.addView(transport)
-        val play=addButton(transport,if(player?.playWhenReady==true) "暂停" else "播放") { togglePlayback() }.also { transportPlay=it }
-        val options=row().apply { setPadding(0,dp(8),0,0) }; controls.addView(options)
+        val options=row(); controls.addView(options)
+        val play=addButton(options,if(player?.playWhenReady==true) "暂停" else "播放") { togglePlayback() }.also { transportPlay=it }
         lateinit var episodes: TextView
         episodes=addButton(options,"选集") { showEpisodePanel(episodes) }
         lateinit var more: TextView
         more=addButton(options,"播放设置") {
-            tvTools.choose("播放设置",listOf("倍速 ${PlaybackSpeed.label(library.playbackSpeed)}","清晰度 ${library.maxQuality}P","画面 ${library.frameMode.label}","解码方式  ·  ${DecoderMode.fromKey(library.decoderMode).label}","弹幕 ${if(library.danmaku) "开" else "关"}","弹幕设置","定时 ${sleepTimer.label()}","从头播放","重置设备能力记录","播放诊断"),more,{ choice ->
+            tvTools.choose("播放设置",listOf("倍速 ${PlaybackSpeed.label(library.playbackSpeed)}","清晰度 ${library.maxQuality}P","画面 ${library.frameMode.label}","解码方式  ·  ${DecoderMode.fromKey(library.decoderMode).label}","定时 ${sleepTimer.label()}","从头播放","重置设备能力记录","播放诊断"),more,{ choice ->
                 main.post {
                     if(screen=="player" && more.isAttachedToWindow) when(choice) {
                         0 -> showSpeedPicker(more)
                         1 -> showQualityPicker(more,true)
                         2 -> showFramePicker(more,true)
                         3 -> showDecoderModePicker(more,true)
-                        4 -> toggleDanmakuInPlayer()
-                        5 -> showDanmakuStylePicker(more,true)
-                        6 -> showSleepPicker(more)
-                        7 -> { seekTo(0); hidePanel() }
+                        4 -> showSleepPicker(more)
+                        5 -> { seekTo(0); hidePanel() }
                         // Clears learned decoder failures (upstream 2026-11-14 port): after
                         // a firmware/decoder change the box re-probes its real capabilities.
-                        8 -> {
+                        6 -> {
                             val count=CodecCapabilities.learnedCount()
                             CodecCapabilities.resetLearned()
                             android.util.Log.i("HongguoTV","Decoder capability lessons reset ($count entries)")
                             playbackText.text=if(count>0) "已清除 $count 条设备能力记录，重新按解码器实际能力选流" else "暂无设备能力记录"
                         }
-                        9 -> {
+                        7 -> {
                             val fmt=player?.videoFormat
                             val diag=listOf(
                                 "v${BuildConfig.VERSION_NAME} · ${android.os.Build.MODEL} / Android ${android.os.Build.VERSION.RELEASE}",
@@ -2716,6 +2849,12 @@ class MainActivity: Activity() {
                 }
             })
         }.apply { tag="playback-settings" }
+        lateinit var danmaku: TextView
+        danmaku=addButton(options,if(library.danmaku) "弹幕 开" else "弹幕 关") {
+            toggleDanmakuInPlayer()
+            danmaku.text=if(library.danmaku) "弹幕 开" else "弹幕 关"
+        }
+        addButton(options,"弹幕设置") { showDanmakuStylePicker(danmaku,true) }
         play.requestFocus()
     }
     /** 弹幕开关（播放中即时生效：开=挂层+拉真实数据，关=卸层）。 */
@@ -2948,8 +3087,8 @@ class MainActivity: Activity() {
         if(!library.isLoaded) { finish(); return }
         when(screen) {
             "player" -> if(freeLookActive) {
-                if(hud.visibility==View.VISIBLE && !playError) hidePlaybackOverlay() else exitFreeLook()
-            } else if(hud.visibility==View.VISIBLE && !playError) hidePlaybackOverlay() else returnToDetail()
+                if(::hud.isInitialized && hud.visibility==View.VISIBLE && !playError) hidePlaybackOverlay() else exitFreeLook()
+            } else if(::hud.isInitialized && hud.visibility==View.VISIBLE && !playError) hidePlaybackOverlay() else returnToDetail()
             "detail" -> if(tab==4) {
                 // Leaving a drama opened from search results: back to the fresh three-column
                 // search layout, focus on the top nav "搜索" tab, query text dropped.
@@ -3029,6 +3168,25 @@ class MainActivity: Activity() {
     @Deprecated("TV remote back is handled through the activity")
     override fun onBackPressed()=goBack()
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // 随心看是 tab 5 内的播放页：焦点在播放窗口时由本页处理换剧/切集/暂停，
+        // 上键回到主导航栏后可继续左右切到排行榜等其他 tab。
+        if(freeLookActive && screen=="catalog") {
+            if(event.keyCode==KeyEvent.KEYCODE_BACK) {
+                if(event.action==KeyEvent.ACTION_UP) {
+                    // 返回键第一步先回到顶部导航栏（可继续左右切 tab），再按一次才退出随心看。
+                    if(nav.getOrNull(tab)?.isFocused==true) exitFreeLook()
+                    else nav.getOrNull(tab)?.requestFocus()
+                }
+                return true
+            }
+            if(freeLookView?.stage?.hasFocus()==true && event.action==KeyEvent.ACTION_DOWN) when(event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> { moveFreeLook(-1); return true }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { moveFreeLook(1); return true }
+                KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER -> if(event.repeatCount==0) { togglePlayback(); return true }
+                // 上下键走系统焦点导航：播放窗口 → 分类栏 / 操作栏，分类栏上键 → 主导航栏。
+            }
+            return super.dispatchKeyEvent(event)
+        }
         if(screen=="player") {
             val key=event.keyCode
             if(key==KeyEvent.KEYCODE_BACK) { if(event.action==KeyEvent.ACTION_UP) goBack(); return true }

@@ -13,7 +13,7 @@ internal object AppSettings {
     val SETTING_KEYS = setOf(
         "quality", "playbackSpeed", "autoNext", "contentType", "frameMode", "rankBoard",
         "danmaku", "danmakuSize", "danmakuSpeed", "danmakuRows", "danmakuAlpha",
-        "startTabLabel", "randomAutoplay", "visualTheme", "decoderMode",
+        "startTabLabel", "randomAutoplay", "recommendPortrait", "visualTheme", "decoderMode", "navPosition",
     )
     private lateinit var settings: SharedPreferences
     private lateinit var legacy: SharedPreferences

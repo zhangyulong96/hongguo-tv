@@ -1436,12 +1436,20 @@ class AccountController(
         }
         pending = null
         worker.execute {
-            val result = runCatching {
+            var result = runCatching {
                 if (!closed && token == generation) client.upload(account, next.first, next.second)
+            }
+            // 切集时同一进度可能因 force 上报与定时上报并发，服务端偶发错误码 100；
+            // 短暂后自动重试一次，只有连续失败才提示用户，避免误报“账号不可用”。
+            var retried = false
+            if (result.isFailure && !closed && token == generation) {
+                retried = true
+                Thread.sleep(400)
+                result = runCatching { client.upload(account, next.first, next.second) }
             }
             android.util.Log.i(
                 "HongguoAccount",
-                "upload result=${result.isSuccess} err=${result.exceptionOrNull()?.message ?: "-"}"
+                "upload result=${result.isSuccess} retried=$retried err=${result.exceptionOrNull()?.message ?: "-"}"
             )
             main.post {
                 if (closed) return@post

@@ -39,7 +39,7 @@ internal class FreeLookScreen(
         background = TvStyle.shape(context, TvStyle.surface, radius = 6)
     }
     private val positionLabel = label("", 12f, TvStyle.muted).apply { gravity = Gravity.CENTER }
-    private val hint = label("← → 换剧    ↑ ↓ 切集    OK 暂停/继续    菜单 设置    返回 退出", 12f, TvStyle.muted).apply { gravity = Gravity.CENTER }
+    private val hint = label("← → 换剧    ↑ ↓ 切换控件    OK 暂停/继续", 12f, TvStyle.muted).apply { gravity = Gravity.CENTER }
     private val categoryButtons = mutableListOf<TextView>()
     private val actionButtons = mutableListOf<TextView>()
     private var describedId: String? = null
@@ -60,7 +60,7 @@ internal class FreeLookScreen(
     private fun button(value: String, onClick: () -> Unit) = label(value, 14f).apply {
         id = View.generateViewId()
         isFocusable = true
-        isFocusableInTouchMode = false
+        isFocusableInTouchMode = true
         isClickable = true
         gravity = Gravity.CENTER
         maxLines = 1
@@ -113,11 +113,11 @@ internal class FreeLookScreen(
         val content = LinearLayout(context)
         stage.id = View.generateViewId()
         stage.isFocusable = true
-        stage.isFocusableInTouchMode = false
+        stage.isFocusableInTouchMode = true
         stage.isClickable = true
         stage.setBackgroundColor(Color.BLACK)
         stage.clipToOutline = true
-        stage.contentDescription = "左右换剧，确定暂停或继续，下键进入操作"
+        stage.contentDescription = "左右换剧，上下切换控件，确定暂停或继续"
         stage.addView(poster, FrameLayout.LayoutParams(-1, -1))
         content.addView(stage, lp(0, -1).apply { weight = 1f })
 
@@ -160,9 +160,18 @@ internal class FreeLookScreen(
         stage.nextFocusDownId = actionButtons.first().id
     }
 
-    fun focusStage() = stage.requestFocus()
+    fun focusStage(): Boolean {
+        val ok = stage.requestFocus()
+        android.util.Log.i("HongguoTV", "FreeLook focusStage ok=$ok attached=${stage.isAttachedToWindow} vis=${stage.visibility} focusable=${stage.isFocusable} touch=${stage.isFocusableInTouchMode} focused=${stage.isFocused}")
+        return ok
+    }
     fun focusActions() = actionButtons.first().requestFocus()
     fun focusTop() = categoryButtons.firstOrNull { it.isSelected }?.requestFocus() ?: categoryButtons.first().requestFocus()
+
+    /** 分类栏上键回到主导航栏，播放窗口上键仍进分类栏（保证上下键可在页内控件间移动）。 */
+    fun setNavUpId(id: Int) {
+        categoryButtons.forEach { it.nextFocusUpId = id }
+    }
 
     fun setCategory(type: ContentType?) {
         categoryButtons.forEachIndexed { i, b ->

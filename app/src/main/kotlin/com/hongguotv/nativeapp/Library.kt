@@ -49,13 +49,17 @@ class Library(context: Context) {
         if (loading) return
         loading = true
         loader.execute {
+            val loadT0 = android.os.SystemClock.elapsedRealtime()
             val result = runCatching {
                 val retired = synchronized(retiredWrites) { retiredWrites.toList() }
                 retired.forEach { check(it.awaitClosed(30, TimeUnit.SECONDS)) { "上次观看记录仍在保存，请稍后重试" } }
                 synchronized(retiredWrites) { retiredWrites.removeAll(retired.toSet()) }
+                val retiredMs = android.os.SystemClock.elapsedRealtime() - loadT0
                 AppSettings.restoreInto(prefs)
                 val values = prefs.all
                 val loaded = LibraryDisk.decode(values)
+                val decodeMs = android.os.SystemClock.elapsedRealtime() - loadT0
+                android.util.Log.i("HongguoTV", "Library load retired=${retiredMs}ms decode=${decodeMs}ms")
                 val now = System.currentTimeMillis()
                 val cached = mutableMapOf<ContentType, CatalogPage>()
                 val stamps = mutableMapOf<ContentType, Long>()
@@ -95,9 +99,11 @@ class Library(context: Context) {
                 if (oldKeys.isNotEmpty() && migration.commit()) {
                     prefs.edit().also { edit -> oldKeys.forEach(edit::remove) }.commit()
                 }
+                android.util.Log.i("HongguoTV", "Library load snapshots=${android.os.SystemClock.elapsedRealtime() - loadT0}ms")
                 listOf(loaded, cached, stamps, cachedThemes, themeStamps)
             }
             main.post {
+                android.util.Log.i("HongguoTV", "Library load main=${android.os.SystemClock.elapsedRealtime() - loadT0}ms")
                 loading = false
                 if (closed) { readyCallbacks.clear(); errorCallbacks.clear(); return@post }
                 val ready = readyCallbacks.toList(); readyCallbacks.clear()
@@ -209,6 +215,10 @@ class Library(context: Context) {
     var randomAutoplay: Boolean
         get() = AppSettings.getBoolean("randomAutoplay", true)
         set(value) { put("randomAutoplay", value) }
+    /** 是否推荐竖屏播放的源；默认关闭，随心看推荐会跳过竖屏片源。 */
+    var recommendPortrait: Boolean
+        get() = AppSettings.getBoolean("recommendPortrait", false)
+        set(value) { put("recommendPortrait", value) }
     /** 冷启动默认打开的 tab 名称（存名称而非下标，导航重排后仍指向同一个 tab）；仅本机偏好，默认首页。 */
     var startTabLabel: String
         get() = AppSettings.getString("startTabLabel", "首页")
@@ -217,6 +227,10 @@ class Library(context: Context) {
     var visualTheme: String
         get() = AppSettings.getString("visualTheme", "dark")
         set(value) { put("visualTheme", value) }
+    /** 主导航栏位置（top/left）；仅本机偏好，默认上侧。 */
+    var navPosition: String
+        get() = AppSettings.getString("navPosition", "top")
+        set(value) { put("navPosition", value) }
     /** 解码方式（auto/hardware/software_first/software）；仅本机偏好，默认自动。 */
     var decoderMode: String
         get() = AppSettings.getString("decoderMode", "auto")
