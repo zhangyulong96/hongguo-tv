@@ -74,6 +74,20 @@ class ContentRepository(val http: OkHttpClient = OkHttpClient.Builder().connectT
     /** Server-registered device identity: the 2026-10-27 crackdown rejects unregistered
      *  device_ids on the App API (playback + landpage feed) with HTTP 200 + empty body. */
     private val playbackSession = PlaybackDeviceSession.shared
+    /** 详情页内存缓存（按实例隔离，随心看左右切换与相邻剧预取共享同一 repository 实例）。 */
+    private val detailCache = linkedMapOf<String, Pair<Detail, Long>>()
+    private fun cachedDetail(id: String, type: ContentType): Detail? = synchronized(detailCache) {
+        val key = "$id|${type.storedValue}"
+        val hit = detailCache[key]?.takeIf { clock() - it.second in 0..DETAIL_CACHE_TTL_MS }
+        if (hit != null) detailCache[key] = hit
+        hit?.first
+    }
+    private fun rememberDetail(id: String, type: ContentType, value: Detail) = synchronized(detailCache) {
+        val key = "$id|${type.storedValue}"
+        detailCache.remove(key)
+        detailCache[key] = value to clock()
+        while (detailCache.size > DETAIL_CACHE_MAX) detailCache.remove(detailCache.keys.first())
+    }
 
     // 2026-12-16：官网被限流时的 App 备用搜索（/reading/bookapi/search/tab/v）
     private val appSearchHttp by lazy { http.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build() }
@@ -556,13 +570,16 @@ class ContentRepository(val http: OkHttpClient = OkHttpClient.Builder().connectT
 
     fun detail(id: String, type: ContentType = ContentType.SHORT): Detail {
         require(id.matches(Regex("[0-9]{1,30}")))
-        return try {
+        cachedDetail(id, type)?.let { return it }
+        val result = try {
             detailFromWebsite(id, type)
         } catch (e: IOException) {
             // 2026-12-16 晚：官网详情页被 JS 挑战页拦截（200 但无 _ROUTER_DATA）→ 走 App 目录接口
             if (!websiteBlocked(e)) throw e
             detailFromApp(id, type)
         }
+        rememberDetail(id, type, result)
+        return result
     }
 
     private fun detailFromWebsite(id: String, type: ContentType): Detail {
@@ -703,6 +720,8 @@ class ContentRepository(val http: OkHttpClient = OkHttpClient.Builder().connectT
     }
 
     companion object {
+        private const val DETAIL_CACHE_MAX = 16
+        private const val DETAIL_CACHE_TTL_MS = 10 * 60 * 1000L
         fun extractRouter(html: String): JSONObject {
             val marker=html.indexOf("_ROUTER_DATA"); if(marker<0) throw IOException("页面没有内容数据")
             val first=html.indexOf('{',marker); if(first<0) throw IOException("页面数据格式错误")

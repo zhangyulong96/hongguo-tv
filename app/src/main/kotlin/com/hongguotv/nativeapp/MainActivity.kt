@@ -10,6 +10,8 @@ import android.graphics.Color
 import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.ClipDrawable
+import android.graphics.drawable.LayerDrawable
 import android.view.*
 import android.content.Context
 import android.net.ConnectivityManager
@@ -38,6 +40,12 @@ class MainActivity: Activity() {
     private var prefetchHttp: okhttp3.OkHttpClient?=null
     private var playbackHttp: okhttp3.OkHttpClient?=null
     private val preparedNext=PreparedSlot<RemoteVideo>({ android.os.SystemClock.elapsedRealtime() })
+    private inner class PreparedStream(val video: RemoteVideo,val http: okhttp3.OkHttpClient): java.io.Closeable {
+        override fun close() { video.close(); closeTransport(http) }
+    }
+    /** 随心看相邻剧的首集流缓存（LRU，切剧命中即用，不等取流）。 */
+    private val freeLookStreams=PreparedSlots<PreparedStream>({ android.os.SystemClock.elapsedRealtime() })
+    private var freeLookPrefetchJob: java.util.concurrent.Future<*>?=null
     private var prefetchJob: java.util.concurrent.Future<*>?=null
     private var prefetchScope: RequestScope?=null
     private var prefetchedFor=""
@@ -667,6 +675,7 @@ class MainActivity: Activity() {
         val series=items[freeLookIndex]
         if(detail?.series?.id==series.id && player!=null && playbackReady) {
             freeLookView?.describe(series,detail?.episodes?.size ?: 0,freeLookIndex,items.size,library.favorite(series.id),library.randomAutoplay)
+            prefetchFreeLookNeighbors(freeLookIndex)
         } else startFreeLook(series)
         // 进入随心看时焦点停在顶部「随心看」按钮，按「下键」才进入下方播放窗口，
         // 这样左右仍可继续切换其他 tab，不会一进来就被播放窗口吃掉方向键。
@@ -683,8 +692,10 @@ class MainActivity: Activity() {
             val progress=library.progress(series.id)
             val target=ResumePlayback.target(result.episodes,progress?.episodeId,progress?.position ?: 0,progress?.completed==true)
             episodeIndex=target.index; group=episodeIndex/20
-            playEpisode(target.index,target.position,autoplay=autoplay)
+            val external=if(target.position==0L) freeLookStreams.take("${series.id}|${library.maxQuality}") else null
+            playEpisode(target.index,target.position,autoplay=autoplay,externalStream=external)
             freeLookView?.describe(series,result.episodes.size,freeLookIndex,freeLookQueue().size,library.favorite(series.id),library.randomAutoplay)
+            prefetchFreeLookNeighbors(freeLookIndex)
         }, { _ ->
             if(!freeLookActive || ticket!=freeLookTicket) return@work
             freeLookView?.setStatus("加载失败，可左右换剧或重试")
@@ -699,9 +710,36 @@ class MainActivity: Activity() {
         freeLookIndex=next
         startFreeLook(items[next],autoplay)
     }
+    /** 后台预热随心看相邻剧的详情与首集流，左右切换命中缓存不等待。 */
+    private fun prefetchFreeLookNeighbors(center: Int) {
+        if(!foreground || !networkAvailable() || connectivity.isActiveNetworkMetered) return
+        val items=freeLookQueue(); val type=freeLookCategory ?: ContentType.SHORT; val quality=library.maxQuality
+        val targets=listOf(center+1,center-1,center+2,center-2).mapNotNull { i ->
+            if(i !in items.indices) return@mapNotNull null
+            val s=items[i]; val key="${s.id}|$quality"
+            if(freeLookStreams.has(key)) return@mapNotNull null
+            Triple(s,key,library.progress(s.id))
+        }
+        if(targets.isEmpty()) return
+        freeLookPrefetchJob?.cancel(true)
+        freeLookPrefetchJob=io.submit {
+            for((series,key,progress) in targets) {
+                if(!foreground) return@submit
+                val result=runCatching { repository.detail(series.id,type) }.getOrNull() ?: continue
+                if(result.episodes.isEmpty()) continue
+                val idx=ResumePlayback.target(result.episodes,progress?.episodeId,progress?.position ?: 0,progress?.completed==true).index
+                val http=okhttp3.OkHttpClient.Builder().connectTimeout(4,java.util.concurrent.TimeUnit.SECONDS).readTimeout(4,java.util.concurrent.TimeUnit.SECONDS).callTimeout(8,java.util.concurrent.TimeUnit.SECONDS).build()
+                try {
+                    val ahead=result.episodes.drop(idx+2).take(2)
+                    val remote=RemoteVideo(http,ContentRepository(http).stream(result.episodes[idx].toString(),quality,result.contentType,ahead,speculative=true)).also { it.warm() }
+                    freeLookStreams.put(key,PreparedStream(remote,http))
+                } catch(e: Exception) { closeTransport(http) }
+            }
+        }
+    }
     private fun closeFreeLook() {
         if(!freeLookActive && freeLookView==null) return
-        freeLookActive=false; freeLookView=null; freeLookTicket++
+        freeLookActive=false; freeLookView=null; freeLookTicket++; freeLookStreams.clear(); freeLookPrefetchJob?.cancel(true)
         saveProgress(); library.flush(); invalidatePage(); releasePlayer()
     }
     private fun exitFreeLook() {
@@ -2390,7 +2428,7 @@ class MainActivity: Activity() {
             }
         }
     }
-    private fun playEpisode(index: Int,position: Long=0,autoplay: Boolean=true,recovering: Boolean=false,autoDowngrade: Boolean=false) {
+    private fun playEpisode(index: Int,position: Long=0,autoplay: Boolean=true,recovering: Boolean=false,autoDowngrade: Boolean=false,externalStream: PreparedStream?=null) {
         android.util.Log.i("HongguoTV","playEpisode start index=$index position=$position autoplay=$autoplay recovering=$recovering maxQuality=${library.maxQuality} contentType=${detail?.contentType}")
         updater.interrupt()
         autoSeasonPending=false; seasonSwitchJob?.cancel(true); seasonSwitchJob=null
@@ -2405,8 +2443,9 @@ class MainActivity: Activity() {
         // STATE_READY / buffered=0；改为每次重建时固定装入「当前集 + 预热下一集」两段，
         // 播完自动无缝跨段，不做任何运行时 timeline 修改。
         val timelineReady=false
-        val prefetched=if(position==0L && !recovering) preparedNext.take(nextKey) ?: pendingNextVideo?.takeIf { playlistNextKey==nextKey }.also { if(it!=null) pendingNextVideo=null } else null
-        val claimedHttp=if(prefetched!=null) (prefetchHttp ?: pendingNextHttp.also { pendingNextHttp=null }) else null
+        if(externalStream!=null && (position!=0L || recovering)) externalStream.close()
+        val prefetched=if(position==0L && !recovering) externalStream?.video ?: preparedNext.take(nextKey) ?: pendingNextVideo?.takeIf { playlistNextKey==nextKey }.also { if(it!=null) pendingNextVideo=null } else null
+        val claimedHttp=if(prefetched!=null) externalStream?.http ?: (prefetchHttp ?: pendingNextHttp.also { pendingNextHttp=null }) else null
         saveProgress(); library.flush(); invalidatePage(); favoriteMonitor.stop(); releaseCatalogViews(keepNav=freeLookActive)
         if(reuse) {
             cancelRecovery(); cancelFirstFrameWatchdog(); cancelPrefetch(); tvTools.close()
@@ -2897,28 +2936,29 @@ class MainActivity: Activity() {
         panel=true; showHud(); controls.visibility=View.VISIBLE; controls.removeAllViews()
         val options=row(); controls.addView(options)
         val play=addButton(options,if(player?.playWhenReady==true) "暂停" else "播放") { togglePlayback() }.also { transportPlay=it }
+        lateinit var speed: TextView
+        speed=addButton(options,"倍速 ${PlaybackSpeed.label(library.playbackSpeed)}") { showSpeedPicker(speed) }
         lateinit var episodes: TextView
         episodes=addButton(options,"选集") { showEpisodePanel(episodes) }
         lateinit var more: TextView
         more=addButton(options,"播放设置") {
-            tvTools.choose("播放设置",listOf("倍速 ${PlaybackSpeed.label(library.playbackSpeed)}","清晰度 ${library.maxQuality}P","画面 ${library.frameMode.label}","解码方式  ·  ${DecoderMode.fromKey(library.decoderMode).label}","定时 ${sleepTimer.label()}","从头播放","重置设备能力记录","播放诊断"),more,{ choice ->
+            tvTools.choose("播放设置",listOf("清晰度 ${library.maxQuality}P","画面 ${library.frameMode.label}","解码方式  ·  ${DecoderMode.fromKey(library.decoderMode).label}","定时 ${sleepTimer.label()}","从头播放","重置设备能力记录","播放诊断"),more,{ choice ->
                 main.post {
                     if(screen=="player" && more.isAttachedToWindow) when(choice) {
-                        0 -> showSpeedPicker(more)
-                        1 -> showQualityPicker(more,true)
-                        2 -> showFramePicker(more,true)
-                        3 -> showDecoderModePicker(more,true)
-                        4 -> showSleepPicker(more)
-                        5 -> { seekTo(0); hidePanel() }
+                        0 -> showQualityPicker(more,true)
+                        1 -> showFramePicker(more,true)
+                        2 -> showDecoderModePicker(more,true)
+                        3 -> showSleepPicker(more)
+                        4 -> { seekTo(0); hidePanel() }
                         // Clears learned decoder failures (upstream 2026-11-14 port): after
                         // a firmware/decoder change the box re-probes its real capabilities.
-                        6 -> {
+                        5 -> {
                             val count=CodecCapabilities.learnedCount()
                             CodecCapabilities.resetLearned()
                             android.util.Log.i("HongguoTV","Decoder capability lessons reset ($count entries)")
                             playbackText.text=if(count>0) "已清除 $count 条设备能力记录，重新按解码器实际能力选流" else "暂无设备能力记录"
                         }
-                        7 -> {
+                        6 -> {
                             val fmt=player?.videoFormat
                             val diag=listOf(
                                 "v${BuildConfig.VERSION_NAME} · ${android.os.Build.MODEL} / Android ${android.os.Build.VERSION.RELEASE}",
@@ -3052,8 +3092,36 @@ class MainActivity: Activity() {
             repaint()
             return views
         }
-        val sizeRow=addRow("字号",DanmakuPrefs.textSizes.size,library.danmakuSize,{ DanmakuPrefs.sizeLabel(it) }) { library.danmakuSize=it; afterDanmakuStyleChange(anchor,inPlayer) }
-        addRow("速度",DanmakuPrefs.travelSecs.size,library.danmakuSpeed,{ DanmakuPrefs.speedLabel(it) }) { library.danmakuSpeed=it; afterDanmakuStyleChange(anchor,inPlayer) }
+        fun addSliderRow(title: String,count: Int,current: Int,label: (Int)->String,pick: (Int)->Unit): SeekBar {
+            content.addView(text(title,14f,muted).apply { setPadding(0,dp(10),0,dp(2)) })
+            val line=row()
+            val valueText=text(label(current),14f).apply { minWidth=dp(68); setPadding(dp(2),0,dp(10),0) }
+            line.addView(valueText)
+            val seek=SeekBar(this).apply {
+                max=count-1
+                progress=current
+                isFocusable=true
+                progressDrawable=LayerDrawable(arrayOf(
+                    GradientDrawable().apply { setColor(Color.argb(56,255,255,255)); cornerRadius=dp(3).toFloat(); setSize(0,dp(6)) },
+                    ClipDrawable(GradientDrawable().apply { setColor(Color.WHITE); cornerRadius=dp(3).toFloat() },Gravity.START,ClipDrawable.HORIZONTAL)
+                ))
+                thumb=GradientDrawable().apply { shape=GradientDrawable.OVAL; setColor(Color.WHITE); setSize(dp(18),dp(18)) }
+                setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar,p: Int,fromUser: Boolean) {
+                        if(!fromUser) return
+                        valueText.text=label(p)
+                        pick(p)
+                    }
+                    override fun onStartTrackingTouch(s: SeekBar) {}
+                    override fun onStopTrackingTouch(s: SeekBar) {}
+                })
+            }
+            line.addView(seek,LinearLayout.LayoutParams(0,-2,1f))
+            content.addView(line)
+            return seek
+        }
+        val sizeSlider=addSliderRow("字号",DanmakuPrefs.textSizes.size,library.danmakuSize,{ DanmakuPrefs.sizeLabel(it) }) { library.danmakuSize=it; afterDanmakuStyleChange(anchor,inPlayer) }
+        addSliderRow("速度",DanmakuPrefs.travelSecs.size,library.danmakuSpeed,{ DanmakuPrefs.speedLabel(it) }) { library.danmakuSpeed=it; afterDanmakuStyleChange(anchor,inPlayer) }
         addRow("行数",DanmakuPrefs.rowCounts.size,library.danmakuRows,{ DanmakuPrefs.rowsLabel(it) }) { library.danmakuRows=it; afterDanmakuStyleChange(anchor,inPlayer) }
         addRow("透明度",DanmakuPrefs.alphas.size,library.danmakuAlpha,{ DanmakuPrefs.alphaLabel(it) }) { library.danmakuAlpha=it; afterDanmakuStyleChange(anchor,inPlayer) }
         val dialog=AlertDialog.Builder(this).setTitle("弹幕样式")
@@ -3066,7 +3134,7 @@ class MainActivity: Activity() {
             val lead=lines.firstOrNull()?.getChildAt(0)?.width ?: 0
             if(lead>0) titles.forEach { it.setPadding(lead,dp(10),0,dp(6)) }
         }
-        sizeRow[library.danmakuSize.coerceIn(0,sizeRow.lastIndex)].requestFocus()
+        sizeSlider.requestFocus()
     }
     /** 档位变化后：热更新渲染层 + 刷新设置页摘要。 */
     private fun afterDanmakuStyleChange(anchor: TextView,inPlayer: Boolean) {
@@ -3077,7 +3145,7 @@ class MainActivity: Activity() {
     private fun showSpeedPicker(anchor: TextView,inPlayer: Boolean=true) {        if(speedDialog!=null) return
         val speeds=PlaybackSpeed.options
         val selected=speeds.indexOf(library.playbackSpeed)
-        val dialog=AlertDialog.Builder(this).setTitle("全局默认倍速")
+        val dialog=AlertDialog.Builder(this).setTitle(if(inPlayer) "倍速" else "全局默认倍速")
             .setSingleChoiceItems(speeds.map(PlaybackSpeed::label).toTypedArray(),selected) { popup,index ->
                 library.playbackSpeed=speeds[index]
                 if(inPlayer) player?.setPlaybackSpeed(library.playbackSpeed)
