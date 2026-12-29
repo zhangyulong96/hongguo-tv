@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10207,
-  "versionName": "1.2.7",
+  "versionCode": 10208,
+  "versionName": "1.2.8",
   "minSdk": 24,
-  "tag": "kotlin-v1.2.7",
-  "sourceCommit": "523db95388b4077e8fdadcb9eb0d96c8489ca38a",
+  "tag": "kotlin-v1.2.8",
+  "sourceCommit": "5ae0d576f00dc73cfb7929177c0cef2406e3c6f1",
   "apk": {
-    "name": "hongguotv-kotlin-1.2.7-android7.apk",
-    "size": 3051662,
-    "sha256": "d6b3ad5cf7098415d27850b553a9a5201c93c70bbf1d99571f43c472eac8c662"
+    "name": "hongguotv-kotlin-1.2.8-android7.apk",
+    "size": 3051717,
+    "sha256": "a3691e794c8e94e93245afad2c11302d588a878558fd55041683e3cd86c6e9e0"
   },
-  "notes": "修复启动闪退；打开应用自动后台检查下载，播放时立即暂停不抢带宽，点版本可直接安装，未安装的旧包自动替换为最新版。"
+  "notes": "修复启动闪退；打开应用自动后台检查下载、播放时暂停、点版本直接安装；外观主题切换即时重绘，自动昼夜模式选项同步生效。"
 }
