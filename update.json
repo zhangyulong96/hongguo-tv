@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10203,
-  "versionName": "1.2.3",
+  "versionCode": 10204,
+  "versionName": "1.2.4",
   "minSdk": 24,
-  "tag": "kotlin-v1.2.3",
+  "tag": "kotlin-v1.2.4",
   "sourceCommit": "954e731477bd243cbe43602143582a4cc4b90453",
   "apk": {
-    "name": "hongguotv-kotlin-1.2.3-android7.apk",
-    "size": 3046014,
-    "sha256": "08c1773726afcefdc554251cb2db6ee5f868b21fe9957399ebd81d73854a0d6b"
+    "name": "hongguotv-kotlin-1.2.4-android7.apk",
+    "size": 3047197,
+    "sha256": "c8b6f626e899b828a4f9f8d0d56066455394d70cd5c750791632ebd9d5ae5c64"
   },
-  "notes": "自动主题新增白天与夜间对应主题的独立设置"
+  "notes": "新增暖纸书卷、深海蓝调、松林墨绿、暮紫夜读四套主题"
 }
