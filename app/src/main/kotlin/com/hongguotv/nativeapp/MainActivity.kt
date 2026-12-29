@@ -3069,14 +3069,22 @@ class MainActivity: Activity() {
         danmakuJob=io.submit {
             // 游标与去重集为任务局部状态：被 cancel(true) 的旧任务若正阻塞在网络
             // 调用上（中断打不断），复活后写共享字段会污染新集的拉取进度
-            var cursor=0L
+            var state=DanmakuFetchPolicy.State()
             val seen=mutableSetOf<String>()
             var failures=0
             try {
                 while(!Thread.currentThread().isInterrupted) {
-                    val duration=if(danmakuDuration>0) danmakuDuration else 90000L
+                    val decision=DanmakuFetchPolicy.next(danmakuDuration,state)
+                    if(decision is DanmakuFetchPolicy.Action.Wait) {
+                        Thread.sleep(decision.ms)
+                        state=state.copy(waitedMs=state.waitedMs+decision.ms)
+                        continue
+                    }
+                    if(decision===DanmakuFetchPolicy.GiveUp) break
+                    val action=decision as DanmakuFetchPolicy.Action.Fetch
+                    state=state.copy(requestedDurationMs=action.durationMs,cursor=action.cursor)
                     val page=try {
-                        repository.danmakuPage(videoId,seriesId,cursor,duration)
+                        repository.danmakuPage(videoId,seriesId,state.cursor,action.durationMs)
                     } catch(e: Exception) {
                         failures++
                         if(failures>5) break  // 连续失败才放弃
@@ -3090,17 +3098,22 @@ class MainActivity: Activity() {
                         // 校验同集（generation）且层还在——跨集/切集后待发队列已重置，旧任务结果不污染新集
                         if(danmakuOverlay!=null && generation==ticket && (screen=="player" || freeLookActive)) danmakuOverlay?.append(fresh.map { it.timeMs to it.text })
                     }
-                    if(page.nextCursorMs<=cursor || page.nextCursorMs<0) {
-                        // 游标到头：等播放推进或时长更新（duration 之前是兜底值，READY 后会变大）
-                        Thread.sleep(2500)
-                        // 已拉到真实片尾且播放也接近片尾：正常结束
-                        if(danmakuDuration>0 && cursor>=danmakuDuration-1000) break
+                    if(page.items.isEmpty()) {
+                        // 空页多为服务端限流/片长过滤：游标不动，原地低频重试，别把整集弹幕推没了
+                        state=state.copy(emptyRetries=state.emptyRetries+1)
+                        Thread.sleep(DanmakuFetchPolicy.EMPTY_RETRY_MS)
                         continue
                     }
-                    cursor=page.nextCursorMs
-                    // 追着播放位置拉：游标领先播放进度一个窗口即可，别一口气拉完全片
-                    val playhead=player?.currentPosition ?: 0
-                    if(cursor>playhead+60000) Thread.sleep(2500)
+                    state=state.copy(cursor=page.nextCursorMs,emptyRetries=0)
+                    if(page.nextCursorMs<=action.cursor || page.nextCursorMs<0) {
+                        // 游标到头：等播放推进或时长更新
+                        Thread.sleep(2500)
+                        // 已拉到真实片尾且播放也接近片尾：正常结束
+                        if(danmakuDuration>0 && state.cursor>=danmakuDuration-1000) break
+                    } else if(state.cursor>(player?.currentPosition ?: 0)+60000) {
+                        // 追着播放位置拉：游标领先播放进度一个窗口即可，别一口气拉完全片
+                        Thread.sleep(2500)
+                    }
                 }
             } catch(e: InterruptedException) {
                 // 切集/退出：正常中断
