@@ -14,7 +14,6 @@ import android.widget.TextView
 import java.lang.ref.WeakReference
 import java.time.LocalDate
 import java.time.ZoneId
-import java.util.Calendar
 import kotlin.math.PI
 import kotlin.math.acos
 import kotlin.math.cos
@@ -135,7 +134,7 @@ internal object PlumTheme : ThemeDefinition {
 /** 自动模式项（仅用于选择列表，实际配色由 Daylight 映射到白天/夜间主题单例）。 */
 internal object AutoTheme : ThemeDefinition {
     override val key get() = ThemeCatalog.AUTO_KEY
-    override val label = "自动（日出日落）"
+    override val label = "自动主题"
     override val palette get() = LightTheme.palette
 }
 
@@ -209,16 +208,6 @@ internal object Daylight {
         val (rise, set) = solarMinutes(day)
         val base = localDayStart(day)
         return now >= base + rise * 60000 && now < base + set * 60000
-    }
-
-    fun label(now: Long = System.currentTimeMillis()): String {
-        val day = LocalDate.now(ZoneId.systemDefault())
-        val (rise, set) = solarMinutes(day)
-        val calendar = Calendar.getInstance().apply { timeInMillis = localDayStart(day); add(Calendar.MINUTE, rise.toInt()) }
-        val hh = "%02d:%02d".format(calendar.get(Calendar.HOUR_OF_DAY), calendar.get(Calendar.MINUTE))
-        val end = Calendar.getInstance().apply { timeInMillis = localDayStart(day); add(Calendar.MINUTE, set.toInt()) }
-        val ss = "%02d:%02d".format(end.get(Calendar.HOUR_OF_DAY), end.get(Calendar.MINUTE))
-        return "日出 $hh / 日落 $ss"
     }
 }
 

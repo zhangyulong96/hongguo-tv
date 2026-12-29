@@ -27,7 +27,10 @@ class ThemePaletteTest {
     @Test fun registryHasUniqueKeysAndFallbacks() {
         assertEquals(ThemeCatalog.themes.size, ThemeCatalog.themes.map { it.key }.toSet().size)
         assertEquals(ThemeCatalog.AUTO_KEY, ThemeCatalog.options.first().key)
+        assertEquals("自动主题", ThemeCatalog.options.first().label)
         assertEquals(ThemeCatalog.themes.size + 1, ThemeCatalog.options.size)
+        assertEquals(ThemeCatalog.options.size, ThemeCatalog.options.map { it.label }.toSet().size)
+        assertFalse(ThemeCatalog.themes.any { it.key == ThemeCatalog.AUTO_KEY })
         assertEquals("dark", ThemeCatalog.fromKey("auto").key)
         assertEquals("dark", ThemeCatalog.fromKey(null).key)
         assertEquals("light", ThemeCatalog.dayFromKey("auto").key)

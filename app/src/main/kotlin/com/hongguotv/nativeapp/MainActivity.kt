@@ -1823,12 +1823,12 @@ class MainActivity: Activity() {
 
     private fun visualThemeSummary(): String {
         return if(library.visualTheme==ThemeCatalog.AUTO_KEY)
-            "自动 · ${ThemeCatalog.dayFromKey(library.dayTheme).label}/${ThemeCatalog.nightFromKey(library.nightTheme).label}（${Daylight.label()}）"
+            AutoTheme.label
         else ThemeCatalog.fromKey(library.visualTheme).label
     }
 
     private fun showThemePicker(anchor: View) {
-        val options=ThemeCatalog.options.map { if(it.key==ThemeCatalog.AUTO_KEY) visualThemeSummary() else it.label }
+        val options=ThemeCatalog.options.map { it.label }
         tvTools.choose("外观主题",options,anchor,{ index ->
             val chosen=ThemeCatalog.options[index]
             library.visualTheme=chosen.key
