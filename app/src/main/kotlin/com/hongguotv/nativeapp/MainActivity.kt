@@ -23,9 +23,10 @@ import androidx.media3.common.*
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import androidx.media3.exoplayer.source.ConcatenatingMediaSource
 import androidx.media3.ui.PlayerView
 import com.hongguotv.core.*
+import com.hongguotv.nativeapp.playback.SeamlessTimelineController
+import com.hongguotv.nativeapp.playback.createReusablePlayerView
 import java.util.concurrent.Executors
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -49,8 +50,7 @@ class MainActivity: Activity() {
     private var prefetchJob: java.util.concurrent.Future<*>?=null
     private var prefetchScope: RequestScope?=null
     private var prefetchedFor=""
-    private var playlist: ConcatenatingMediaSource?=null
-    private var playlistNextKey=""
+    private val timeline=SeamlessTimelineController({ main.post(it) }) { android.util.Log.i("HongguoTV",it) }
     private var pendingNextVideo: RemoteVideo?=null
     private var pendingNextHttp: okhttp3.OkHttpClient?=null
     private var readySince=0L
@@ -304,9 +304,6 @@ class MainActivity: Activity() {
     private var playError=false
     private var lastSaved=0L
     private var quality=""
-    private var stallTicks=0
-    private var lastStallPos=-1L
-    private var windowUpdating=false
     private val tick=object: Runnable {
         override fun run() {
             if(!foreground || isDestroyed) return
@@ -319,19 +316,10 @@ class MainActivity: Activity() {
                 // 电视固件在 ConcatenatingMediaSource 滚动窗口追加后偶发停在 READY 或 BUFFERING
                 // 且缓冲为 0、既不报错也不推进；连续 3 秒检测到该状态就重建播放器恢复连播。
                 val p=player
-                if(p!=null && playbackReady && !playError && p.playWhenReady && (playlist?.size ?: 0)>1 &&
-                    (p.playbackState==Player.STATE_READY || p.playbackState==Player.STATE_BUFFERING)) {
-                    val pos=p.currentPosition
-                    val frozen=p.playbackState==Player.STATE_READY && kotlin.math.abs(pos-lastStallPos)<=5L
-                    val noBuffer=p.playbackState==Player.STATE_BUFFERING && p.bufferedPosition<=pos+1000L
-                    if(frozen || noBuffer) stallTicks++ else stallTicks=0
-                    lastStallPos=pos
-                    if(stallTicks>=3) {
-                        stallTicks=0; lastStallPos=-1L
-                        android.util.Log.i("HongguoTV","Stalled after timeline transition, rebuilding episode=${episodeIndex+1} state=${p.playbackState}")
-                        playEpisode(episodeIndex,0,true)
-                    }
-                } else { stallTicks=0; lastStallPos=-1L }
+                if(p!=null && timeline.recordStall(p,playbackReady,playError)) {
+                    android.util.Log.i("HongguoTV","Stalled after timeline transition, rebuilding episode=${episodeIndex+1} state=${p.playbackState}")
+                    playEpisode(episodeIndex,0,true)
+                }
                 danmakuOverlay?.let { overlay ->
                     val p=player
                     if(p!=null && playbackReady && !playError) overlay.update(p.currentPosition,p.playbackParameters.speed,p.isPlaying && p.playbackState==Player.STATE_READY)
@@ -2439,13 +2427,12 @@ class MainActivity: Activity() {
         library.setWatched(data.series.id,false)
         val selectedIndex=index.coerceIn(0,data.episodes.lastIndex)
         val nextKey="${data.episodes[selectedIndex]}:${library.maxQuality}"
-        val playlistIndex=(playlist?.size ?: 0)-2
         // 电视（OBE_C5Ultra）在动态 add/remove ConcatenatingMediaSource 后自动跨段会卡在
         // STATE_READY / buffered=0；改为每次重建时固定装入「当前集 + 预热下一集」两段，
         // 播完自动无缝跨段，不做任何运行时 timeline 修改。
         val timelineReady=false
         if(externalStream!=null && (position!=0L || recovering)) externalStream.close()
-        val prefetched=if(position==0L && !recovering) externalStream?.video ?: preparedNext.take(nextKey) ?: pendingNextVideo?.takeIf { playlistNextKey==nextKey }.also { if(it!=null) pendingNextVideo=null } else null
+        val prefetched=if(position==0L && !recovering) externalStream?.video ?: preparedNext.take(nextKey) ?: pendingNextVideo?.takeIf { timeline.appendKey==nextKey }.also { if(it!=null) pendingNextVideo=null } else null
         val claimedHttp=if(prefetched!=null) externalStream?.http ?: (prefetchHttp ?: pendingNextHttp.also { pendingNextHttp=null }) else null
         saveProgress(); library.flush(); invalidatePage(); favoriteMonitor.stop(); releaseCatalogViews(keepNav=freeLookActive)
         if(reuse) {
@@ -2461,7 +2448,6 @@ class MainActivity: Activity() {
         artwork.cancelPage(clearMemory=true)
         playbackHttp=claimedHttp; video=prefetched
         if(!timelineReady) {
-            playlistNextKey=""
             pendingNextVideo?.close(); pendingNextVideo=null
             closeTransport(pendingNextHttp); pendingNextHttp=null
         }
@@ -2485,10 +2471,7 @@ class MainActivity: Activity() {
             host?.let { h -> playerView?.let(h::removeView); danmakuOverlay?.let(h::removeView) }
             // 默认 SurfaceView：与系统视频输出走同一条通路，避免 TextureView 合成导致
             // 部分电视亮度偏暗；切集靠复用同一个 player 保留上一帧，无需抓帧。
-            val view=PlayerView(this).apply {
-                useController=false; resizeMode=frameResizeMode(); isFocusable=false
-                setKeepContentOnPlayerReset(true); setShutterBackgroundColor(Color.BLACK); setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-            }
+            val view=createReusablePlayerView(this,frameResizeMode())
             playerView=view; (host ?: root).addView(view,FrameLayout.LayoutParams(-1,-1))
             if(library.danmaku) {
                 danmakuOverlay=DanmakuOverlay(this).apply { restyle(currentDanmakuParams()); playheadProvider={ player?.currentPosition ?: 0L } }
@@ -2621,14 +2604,12 @@ class MainActivity: Activity() {
             val source=ProgressiveMediaSource.Factory { VideoDataSource(remote,refreshUrl) }.createMediaSource(MediaItem.Builder().setMediaId(requestedId).setUri("hongguotv://episode/$requestedId").setMimeType(MimeTypes.VIDEO_MP4).build())
             if(timelineReady) {
                 requestedId=data.episodes[selectedIndex].toString()
-                if(p.currentMediaItemIndex==(playlist?.size ?: 0)-2) {
+                if(p.currentMediaItemIndex==timeline.size-2) {
                     android.util.Log.i("HongguoTV","Seamless timeline switch episode=${episodeIndex+1}")
                     p.seekToNext()
                 }
             } else {
-                val concat=ConcatenatingMediaSource().apply { addMediaSource(source) }
-                playlist=concat; playlistNextKey=""
-                playlist=concat
+                val concat=timeline.reset().apply { addMediaSource(source) }
                 p.setMediaSource(concat)
                 if(position>0) p.seekTo(position)
                 p.prepare()
@@ -2702,9 +2683,8 @@ class MainActivity: Activity() {
     // 不依赖 discontinuity reason，防止集数滞后导致后续窗口追加被媒体 ID 校验拒绝而断链。
     private fun syncTimelineEpisode() {
         val p=player ?: return; val data=detail ?: return
-        val concat=playlist ?: return
-        if(concat.size<=1) return
-        val mediaId=p.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        if(timeline.size<=1) return
+        val mediaId=timeline.currentMediaId(p)?.toLongOrNull() ?: return
         val idx=data.episodes.indexOf(mediaId.toString())
         if(idx<0 || idx==episodeIndex) return
         episodeIndex=idx
@@ -2716,35 +2696,32 @@ class MainActivity: Activity() {
         android.util.Log.i("HongguoTV","Timeline episode synced to ${episodeIndex+1} item=${p.currentMediaItemIndex}")
     }
     // 滚动窗口：只在自动跨段后稳定播放 3 秒才移除已播完的前置片段，
-    // 避开 onPositionDiscontinuity 回调栈里改 timeline 触发的解码卡死。
+    // 判据与窗口锁由 SeamlessTimelineController 统一维护。
     private fun maybeAdvanceTimelineWindow() {
-        val p=player ?: return; val concat=playlist ?: return
-        if(windowUpdating || player!==p || !playbackReady || playError) return
-        if(p.playbackState!=Player.STATE_READY || concat.size<=1 || p.currentMediaItemIndex<=0 || p.currentPosition<3000) return
-        windowUpdating=true
-        concat.removeMediaSource(0)
-        playlistNextKey=""
-        android.util.Log.i("HongguoTV","Timeline window trimmed to ${concat.size} currentIndex=${p.currentMediaItemIndex}")
-        main.post { windowUpdating=false; maybePrefetch() }
+        val p=player ?: return
+        if(player!==p) return
+        timeline.trimIfStable(p,playbackReady,playError) { maybePrefetch() }
     }
     private fun appendPrefetchedToTimeline(key:String) {
-        val p=player ?: return; val concat=playlist ?: return; val data=detail ?: return
-        if(concat.size>2 || playlistNextKey==key) return
-        if(player!==p || p.playbackState!=Player.STATE_READY || p.currentMediaItem?.mediaId!=data.episodes[episodeIndex].toString()) return
-        val detached=preparedNext.detach(key) ?: return
-        val id=data.episodes[episodeIndex+1]
+        val p=player ?: return; val data=detail ?: return
+        if(player!==p) return
+        val currentId=data.episodes.getOrNull(episodeIndex)?.toString() ?: return
+        val id=data.episodes.getOrNull(episodeIndex+1)
+        if(id==null) { preparedNext.clear(); return }
+        val nextId=id.toString()
         val refreshUrl: ()->String? = {
-            runCatching { ContentRepository().stream(id.toString(),library.maxQuality,data.contentType,emptyList(),speculative=false).url }.getOrNull()
+            runCatching { ContentRepository().stream(nextId,library.maxQuality,data.contentType,emptyList(),speculative=false).url }.getOrNull()
         }
-        concat.addMediaSource(ProgressiveMediaSource.Factory { VideoDataSource(detached,refreshUrl) }
-            .createMediaSource(MediaItem.Builder().setMediaId(id.toString()).setUri("hongguotv://episode/$id").setMimeType(MimeTypes.VIDEO_MP4).build()))
-        playlistNextKey=key
-        android.util.Log.i("HongguoTV","Next episode appended to timeline size=${concat.size} episode=${episodeIndex+2}")
+        timeline.tryAppend(p,key,currentId,nextId) {
+            val detached=preparedNext.detach(key) ?: return@tryAppend null
+            ProgressiveMediaSource.Factory { VideoDataSource(detached,refreshUrl) }
+                .createMediaSource(MediaItem.Builder().setMediaId(nextId).setUri("hongguotv://episode/$nextId").setMimeType(MimeTypes.VIDEO_MP4).build())
+        }
     }
     private fun maybePrefetch() {
         val p=player ?: return; val data=detail ?: return
         if(!foreground || !p.isPlaying || playError || sleepStopped || episodeIndex>=data.episodes.lastIndex) return
-        if((playlist?.size ?: 0)>=2 && playlistNextKey!="") return
+        if(timeline.size>=2 && timeline.appendKey!="") return
         val id=data.episodes[episodeIndex+1]; val quality=library.maxQuality; val key="$id:$quality"; val type=data.contentType
         val ahead=data.episodes.drop(episodeIndex+2).take(2)
         if(preparedNext.isFresh(key) || prefetchJob?.isDone==false) return
@@ -3220,7 +3197,7 @@ class MainActivity: Activity() {
         (playerView?.parent as? android.view.ViewGroup)?.removeView(playerView)
         (danmakuOverlay?.parent as? android.view.ViewGroup)?.removeView(danmakuOverlay)
         video?.close(); video=null; playerView?.player=null; playerView=null; stopDanmakuFetch(); danmakuOverlay?.shutdown(); danmakuOverlay=null; player?.release(); player=null; playbackReady=false; transportPlay=null; sleepButton=null
-        playlist=null; playlistNextKey=""
+        timeline.clear()
         pendingNextVideo?.close(); pendingNextVideo=null
         closeTransport(pendingNextHttp); pendingNextHttp=null
         closeTransport(playbackHttp); playbackHttp=null
