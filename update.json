@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10211,
-  "versionName": "1.2.11",
+  "versionCode": 10212,
+  "versionName": "1.2.12",
   "minSdk": 24,
-  "tag": "kotlin-v1.2.11",
-  "sourceCommit": "7f155e261ae7965bcb8c8a4d488af472fe63f8db",
+  "tag": "kotlin-v1.2.12",
+  "sourceCommit": "145a38b7547bb4a7f30fb87415c9af5233e3697f",
   "apk": {
-    "name": "hongguotv-kotlin-1.2.11-android7.apk",
-    "size": 3052162,
-    "sha256": "d22aed510de767f836abf5639748776348dcf15e9fab71ecebe7a70a067fa20f"
+    "name": "hongguotv-kotlin-1.2.12-android7.apk",
+    "size": 3052254,
+    "sha256": "9cdcc50b7876c2b8eaf5e7f321f77b7420fc20939a3b7309f78cb1cffa52301f"
   },
-  "notes": "修复弹幕偶发整集无弹幕：空页原地重试并等待真实片长"
+  "notes": "修复跨集分辨率微差导致解码器重建与切集偶发单帧黑屏"
 }
