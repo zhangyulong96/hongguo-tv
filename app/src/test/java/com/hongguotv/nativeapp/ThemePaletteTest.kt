@@ -3,6 +3,7 @@ package com.hongguotv.nativeapp
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
@@ -24,17 +25,21 @@ class ThemePaletteTest {
     }
 
     @Test fun registryHasUniqueKeysAndFallbacks() {
-        assertEquals(ThemeCatalog.THEMES.size, ThemeCatalog.THEMES.map { it.key }.toSet().size)
+        assertEquals(ThemeCatalog.themes.size, ThemeCatalog.themes.map { it.key }.toSet().size)
         assertEquals(ThemeCatalog.AUTO_KEY, ThemeCatalog.options.first().key)
-        assertEquals(ThemeCatalog.THEMES.size + 1, ThemeCatalog.options.size)
+        assertEquals(ThemeCatalog.themes.size + 1, ThemeCatalog.options.size)
         assertEquals("dark", ThemeCatalog.fromKey("auto").key)
         assertEquals("dark", ThemeCatalog.fromKey(null).key)
         assertEquals("light", ThemeCatalog.dayFromKey("auto").key)
         assertEquals("eye", ThemeCatalog.nightFromKey("auto").key)
+        assertSame(DarkTheme, ThemeCatalog.fromKey("dark"))
+        assertSame(OceanTheme, ThemeCatalog.fromKey("ocean"))
+        assertSame(ThemeCatalog.themes, ThemeCatalog.themes)
+        assertSame(ThemeCatalog.options, ThemeCatalog.options)
     }
 
     @Test fun everyPaletteMeetsWcagAa() {
-        ThemeCatalog.THEMES.forEach { theme ->
+        ThemeCatalog.themes.forEach { theme ->
             val p = theme.palette
             listOf(p.text, p.muted, p.accent).forEach { fg ->
                 listOf(p.background, p.surface, p.raised).forEach { bg ->

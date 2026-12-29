@@ -1818,7 +1818,7 @@ class MainActivity: Activity() {
     }
 
     private fun showAutoSlotThemePicker(title: String, anchor: View, isDay: Boolean) {
-        val themes=ThemeCatalog.THEMES
+        val themes=ThemeCatalog.themes
         val tag=if(isDay) "auto-day-theme" else "auto-night-theme"
         tvTools.choose(title,themes.map { it.label },anchor,{ index ->
             val chosen=themes[index]

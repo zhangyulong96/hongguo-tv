@@ -48,52 +48,131 @@ internal data class TvPalette(
     }
 }
 
-internal data class ThemeSpec(val key: String, val label: String, val palette: TvPalette)
+/** 主题契约：每套主题是一个预先实例化的单例对象，由 ThemeCatalog 注册后供全局按 key 查用。 */
+internal interface ThemeDefinition {
+    val key: String
+    val label: String
+    val palette: TvPalette
+}
+
+private fun themePalette(
+    background: Int, surface: Int, raised: Int,
+    accent: Int, text: Int, muted: Int, outline: Int, focus: Int
+) = TvPalette(background, surface, raised, accent, text, muted, outline, focus)
+
+internal object LightTheme : ThemeDefinition {
+    override val key = "light"
+    override val label = "日间亮白"
+    override val palette = themePalette(
+        TvPalette.rgb(245, 247, 250), TvPalette.rgb(255, 255, 255), TvPalette.rgb(232, 237, 244),
+        TvPalette.rgb(188, 66, 28), TvPalette.rgb(23, 28, 36), TvPalette.rgb(74, 86, 104),
+        TvPalette.rgb(210, 218, 229), TvPalette.rgb(23, 28, 36))
+}
+
+internal object PaperTheme : ThemeDefinition {
+    override val key = "paper"
+    override val label = "暖纸书卷"
+    override val palette = themePalette(
+        TvPalette.rgb(244, 239, 229), TvPalette.rgb(255, 252, 246), TvPalette.rgb(232, 224, 209),
+        TvPalette.rgb(160, 72, 33), TvPalette.rgb(44, 35, 26), TvPalette.rgb(98, 84, 68),
+        TvPalette.rgb(210, 199, 181), TvPalette.rgb(44, 35, 26))
+}
+
+internal object DarkTheme : ThemeDefinition {
+    override val key = "dark"
+    override val label = "经典深色"
+    override val palette = themePalette(
+        TvPalette.rgb(11, 15, 21), TvPalette.rgb(23, 30, 40), TvPalette.rgb(32, 42, 54),
+        TvPalette.rgb(255, 137, 100), TvPalette.rgb(243, 244, 246), TvPalette.rgb(147, 160, 178),
+        TvPalette.rgb(43, 55, 70), TvPalette.WHITE)
+}
+
+internal object EyeTheme : ThemeDefinition {
+    override val key = "eye"
+    override val label = "夜间护眼"
+    override val palette = themePalette(
+        TvPalette.rgb(26, 20, 12), TvPalette.rgb(37, 29, 18), TvPalette.rgb(51, 39, 25),
+        TvPalette.rgb(224, 164, 88), TvPalette.rgb(240, 226, 200), TvPalette.rgb(180, 157, 122),
+        TvPalette.rgb(64, 49, 32), TvPalette.WHITE)
+}
+
+internal object TealTheme : ThemeDefinition {
+    override val key = "teal"
+    override val label = "青灰夜读"
+    override val palette = themePalette(
+        TvPalette.rgb(16, 32, 30), TvPalette.rgb(24, 48, 44), TvPalette.rgb(34, 64, 58),
+        TvPalette.rgb(127, 212, 176), TvPalette.rgb(230, 242, 236), TvPalette.rgb(154, 187, 176),
+        TvPalette.rgb(45, 79, 72), TvPalette.WHITE)
+}
+
+internal object OceanTheme : ThemeDefinition {
+    override val key = "ocean"
+    override val label = "深海蓝调"
+    override val palette = themePalette(
+        TvPalette.rgb(10, 22, 38), TvPalette.rgb(18, 36, 58), TvPalette.rgb(28, 52, 80),
+        TvPalette.rgb(92, 184, 240), TvPalette.rgb(232, 243, 255), TvPalette.rgb(154, 186, 216),
+        TvPalette.rgb(43, 70, 100), TvPalette.WHITE)
+}
+
+internal object ForestTheme : ThemeDefinition {
+    override val key = "forest"
+    override val label = "松林墨绿"
+    override val palette = themePalette(
+        TvPalette.rgb(12, 28, 22), TvPalette.rgb(21, 43, 34), TvPalette.rgb(32, 60, 48),
+        TvPalette.rgb(124, 208, 152), TvPalette.rgb(233, 245, 236), TvPalette.rgb(158, 192, 171),
+        TvPalette.rgb(47, 80, 65), TvPalette.WHITE)
+}
+
+internal object PlumTheme : ThemeDefinition {
+    override val key = "plum"
+    override val label = "暮紫夜读"
+    override val palette = themePalette(
+        TvPalette.rgb(26, 17, 36), TvPalette.rgb(42, 28, 56), TvPalette.rgb(60, 41, 78),
+        TvPalette.rgb(206, 148, 236), TvPalette.rgb(244, 234, 252), TvPalette.rgb(186, 166, 206),
+        TvPalette.rgb(78, 57, 98), TvPalette.WHITE)
+}
+
+/** 自动模式项（仅用于选择列表，实际配色由 Daylight 映射到白天/夜间主题单例）。 */
+internal object AutoTheme : ThemeDefinition {
+    override val key get() = ThemeCatalog.AUTO_KEY
+    override val label = "自动（日出日落）"
+    override val palette get() = LightTheme.palette
+}
 
 /**
- * 主题注册表：新增主题只需在 THEMES 中加一行 ThemeSpec(key, 名称, TvPalette(...))，
- * 外观主题选择、自动白天/夜间选择、对比度校验和全局换肤会自动包含它。
+ * 主题注册表：所有主题单例在初始化时注册一次；调用方只按 key 查已注册实例，绝不在调用处构造。
+ * 新增主题 = 定义一个 ThemeDefinition 单例 + 在 init 中 register 一次，
+ * 选择列表、默认回退、对比度校验和全局换肤自动包含它。
  */
 internal object ThemeCatalog {
     const val AUTO_KEY = "auto"
-    private val rgb = TvPalette.Companion::rgb
-    private val WHITE = TvPalette.WHITE
+    private const val DEFAULT_KEY = "dark"
+    private const val DAY_KEY = "light"
+    private const val NIGHT_KEY = "eye"
+    private val entries = LinkedHashMap<String, ThemeDefinition>()
+    private var themeSnapshot: List<ThemeDefinition> = emptyList()
+    private var optionSnapshot: List<ThemeDefinition> = listOf(AutoTheme)
 
-    val THEMES: List<ThemeSpec> = listOf(
-        ThemeSpec("light", "日间亮白", TvPalette(
-            rgb(245, 247, 250), rgb(255, 255, 255), rgb(232, 237, 244),
-            rgb(188, 66, 28), rgb(23, 28, 36), rgb(74, 86, 104), rgb(210, 218, 229), rgb(23, 28, 36))),
-        ThemeSpec("paper", "暖纸书卷", TvPalette(
-            rgb(244, 239, 229), rgb(255, 252, 246), rgb(232, 224, 209),
-            rgb(160, 72, 33), rgb(44, 35, 26), rgb(98, 84, 68), rgb(210, 199, 181), rgb(44, 35, 26))),
-        ThemeSpec("dark", "经典深色", TvPalette(
-            rgb(11, 15, 21), rgb(23, 30, 40), rgb(32, 42, 54),
-            rgb(255, 137, 100), rgb(243, 244, 246), rgb(147, 160, 178), rgb(43, 55, 70), WHITE)),
-        ThemeSpec("eye", "夜间护眼", TvPalette(
-            rgb(26, 20, 12), rgb(37, 29, 18), rgb(51, 39, 25),
-            rgb(224, 164, 88), rgb(240, 226, 200), rgb(180, 157, 122), rgb(64, 49, 32), WHITE)),
-        ThemeSpec("teal", "青灰夜读", TvPalette(
-            rgb(16, 32, 30), rgb(24, 48, 44), rgb(34, 64, 58),
-            rgb(127, 212, 176), rgb(230, 242, 236), rgb(154, 187, 176), rgb(45, 79, 72), WHITE)),
-        ThemeSpec("ocean", "深海蓝调", TvPalette(
-            rgb(10, 22, 38), rgb(18, 36, 58), rgb(28, 52, 80),
-            rgb(92, 184, 240), rgb(232, 243, 255), rgb(154, 186, 216), rgb(43, 70, 100), WHITE)),
-        ThemeSpec("forest", "松林墨绿", TvPalette(
-            rgb(12, 28, 22), rgb(21, 43, 34), rgb(32, 60, 48),
-            rgb(124, 208, 152), rgb(233, 245, 236), rgb(158, 192, 171), rgb(47, 80, 65), WHITE)),
-        ThemeSpec("plum", "暮紫夜读", TvPalette(
-            rgb(26, 17, 36), rgb(42, 28, 56), rgb(60, 41, 78),
-            rgb(206, 148, 236), rgb(244, 234, 252), rgb(186, 166, 206), rgb(78, 57, 98), WHITE)),
-    )
+    init {
+        register(LightTheme); register(PaperTheme); register(DarkTheme); register(EyeTheme)
+        register(TealTheme); register(OceanTheme); register(ForestTheme); register(PlumTheme)
+    }
 
-    /** 选择列表：自动项 + 全部具体主题。 */
-    val options: List<ThemeSpec> get() = listOf(ThemeSpec(AUTO_KEY, "自动（日出日落）", THEMES.first().palette)) + THEMES
+    fun register(definition: ThemeDefinition) {
+        require(definition.key !in entries && definition.key != AUTO_KEY) { "重复或保留的主题 key: ${definition.key}" }
+        entries[definition.key] = definition
+        themeSnapshot = entries.values.toList()
+        optionSnapshot = listOf(AutoTheme) + themeSnapshot
+    }
 
-    fun fromKey(key: String?): ThemeSpec = THEMES.firstOrNull { it.key == key } ?: THEMES.first { it.key == "dark" }
-    fun dayFromKey(key: String?): ThemeSpec = THEMES.firstOrNull { it.key == key } ?: THEMES.first { it.key == "light" }
-    fun nightFromKey(key: String?): ThemeSpec = THEMES.firstOrNull { it.key == key } ?: THEMES.first { it.key == "eye" }
+    val themes: List<ThemeDefinition> get() = themeSnapshot
+    val options: List<ThemeDefinition> get() = optionSnapshot
 
-    fun effective(modeKey: String?, dayKey: String?, nightKey: String?, now: Long = System.currentTimeMillis()): ThemeSpec =
+    fun fromKey(key: String?): ThemeDefinition = entries[key] ?: entries.getValue(DEFAULT_KEY)
+    fun dayFromKey(key: String?): ThemeDefinition = entries[key] ?: entries.getValue(DAY_KEY)
+    fun nightFromKey(key: String?): ThemeDefinition = entries[key] ?: entries.getValue(NIGHT_KEY)
+
+    fun effective(modeKey: String?, dayKey: String?, nightKey: String?, now: Long = System.currentTimeMillis()): ThemeDefinition =
         if (modeKey == AUTO_KEY) if (Daylight.isDay(now)) dayFromKey(dayKey) else nightFromKey(nightKey)
         else fromKey(modeKey)
 }
@@ -148,7 +227,7 @@ internal object Daylight {
  * 页面重建后所有控件自然读取新配色，无需逐控件修改。
  */
 internal object ThemeApplier {
-    var active: ThemeSpec = ThemeCatalog.fromKey("dark")
+    var active: ThemeDefinition = ThemeCatalog.fromKey("dark")
         private set
     var activeModeKey: String = "dark"
         private set
@@ -159,7 +238,7 @@ internal object ThemeApplier {
     val isLight: Boolean get() = active.palette.isLight
 
     /** 扩展点：任何模块只订阅变化，不必知道主题从哪来、有多少套。 */
-    fun interface Listener { fun onThemeChanged(spec: ThemeSpec) }
+    fun interface Listener { fun onThemeChanged(theme: ThemeDefinition) }
     private val listeners = mutableListOf<WeakReference<Listener>>()
     private var showingDialog: WeakReference<Dialog>? = null
 
@@ -173,10 +252,10 @@ internal object ThemeApplier {
         val mode = modeKey ?: "dark"
         val day = dayKey ?: "light"
         val night = nightKey ?: "eye"
-        val spec = ThemeCatalog.effective(mode, day, night, now)
-        val changed = activeModeKey != mode || activeDayKey != day || activeNightKey != night || active != spec
-        activeModeKey = mode; activeDayKey = day; activeNightKey = night; active = spec
-        val p = spec.palette
+        val theme = ThemeCatalog.effective(mode, day, night, now)
+        val changed = activeModeKey != mode || activeDayKey != day || activeNightKey != night || active !== theme
+        activeModeKey = mode; activeDayKey = day; activeNightKey = night; active = theme
+        val p = theme.palette
         TvStyle.background = p.background
         TvStyle.surface = p.surface
         TvStyle.raised = p.raised
@@ -188,7 +267,7 @@ internal object ThemeApplier {
         if (changed) {
             restyleShowingDialog()
             listeners.removeAll { it.get() == null }
-            listeners.forEach { it.get()?.onThemeChanged(spec) }
+            listeners.forEach { it.get()?.onThemeChanged(theme) }
         }
         return changed
     }
