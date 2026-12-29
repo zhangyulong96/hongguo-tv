@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10205,
-  "versionName": "1.2.5",
+  "versionCode": 10207,
+  "versionName": "1.2.7",
   "minSdk": 24,
-  "tag": "kotlin-v1.2.5",
+  "tag": "kotlin-v1.2.7",
   "sourceCommit": "523db95388b4077e8fdadcb9eb0d96c8489ca38a",
   "apk": {
-    "name": "hongguotv-kotlin-1.2.5-android7.apk",
-    "size": 3051198,
-    "sha256": "92bcb81322b767aa8eb9d445f6701bc94f38281f3da7dfdcdd24e4bba0e3c294"
+    "name": "hongguotv-kotlin-1.2.7-android7.apk",
+    "size": 3051662,
+    "sha256": "d6b3ad5cf7098415d27850b553a9a5201c93c70bbf1d99571f43c472eac8c662"
   },
-  "notes": "新增下一季自动续播开关，修复偶发断链与弹幕跨集接续，优化弹幕设置滑块焦点态与外观主题切换"
+  "notes": "修复启动闪退；打开应用自动后台检查下载，播放时立即暂停不抢带宽，点版本可直接安装，未安装的旧包自动替换为最新版。"
 }
