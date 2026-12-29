@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10201,
-  "versionName": "1.2.1",
+  "versionCode": 10202,
+  "versionName": "1.2.2",
   "minSdk": 24,
-  "tag": "kotlin-v1.2.1",
+  "tag": "kotlin-v1.2.2",
   "sourceCommit": "954e731477bd243cbe43602143582a4cc4b90453",
   "apk": {
-    "name": "hongguotv-kotlin-1.2.1-android7.apk",
-    "size": 3044900,
-    "sha256": "eea66a889a9b9ddf1f9f1e0721652b4cfea66a742a4cd3caf7b7e4f7aac891e9"
+    "name": "hongguotv-kotlin-1.2.2-android7.apk",
+    "size": 3045170,
+    "sha256": "c406944782e55ca9cf654464d38a6d2fe02c58e528b25d984601e41877164739"
   },
-  "notes": "抽出无缝连播滚动窗口与复用播放视图独立模块并补13项单测，播放行为不变"
+  "notes": "修复日出日落时区偏移、日间亮白主题焦点与对比度、选集翻组焦点保持、播放页选集焦点"
 }
