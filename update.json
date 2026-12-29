@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10209,
-  "versionName": "1.2.9",
+  "versionCode": 10210,
+  "versionName": "1.2.10",
   "minSdk": 24,
-  "tag": "kotlin-v1.2.9",
-  "sourceCommit": "447dfb78d01d4c3b4b65958604d6b89dd1592916",
+  "tag": "kotlin-v1.2.10",
+  "sourceCommit": "762d43e3e22da345987c853e66c41497bc4da19e",
   "apk": {
-    "name": "hongguotv-kotlin-1.2.9-android7.apk",
-    "size": 3051798,
-    "sha256": "d9f9006d13c3c3e1e920486d2c9165852eb8944d81633e3ed4294935d0b40259"
+    "name": "hongguotv-kotlin-1.2.10-android7.apk",
+    "size": 3051363,
+    "sha256": "05a28f59a639a648e4e59707527e09ef4fe1e3976408c69334df6107b9b20899"
   },
-  "notes": "弹幕严格按视频时间轴发射，移除与剧情无关的循环补位；弹幕范围对齐实际画面，不再飘到两侧黑边。"
+  "notes": "外观主题选择列表首项与设置页统一显示为自动主题，不再显示当前具体主题名或日出日落长串。"
 }
