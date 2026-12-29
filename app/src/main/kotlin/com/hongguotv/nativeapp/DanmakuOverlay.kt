@@ -5,6 +5,8 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.SystemClock
 import android.view.View
@@ -12,7 +14,7 @@ import com.hongguotv.core.DanmakuPrefs
 
 /**
  * 弹幕跨集接续的纯判据（无 Android 依赖，供回归测试直接驱动）。
- * 跨集时保留在屏弹道与补位池，只重置新集时钟基与待发队列；
+ * 跨集时保留在屏弹道，只重置新集时钟基与待发队列；
  * 行占用按当前横坐标判断，避免新集时钟归零后旧判据失效。
  */
 object DanmakuContinuity {
@@ -53,7 +55,6 @@ class DanmakuOverlay(context: Context) : View(context) {
         val speedPxPerSec: Float,
         val lineHeightPx: Float,
         val maxRows: Int,
-        val topMarginPx: Float,
         val alpha: Int,
     ) {
         companion object {
@@ -67,8 +68,6 @@ class DanmakuOverlay(context: Context) : View(context) {
                     speedPxPerSec = (width + 400f * density) / params.travelSec,
                     lineHeightPx = lineHeight,
                     maxRows = params.rows,
-                    // 8% 屏高再上移一行，贴顶但不顶出屏幕
-                    topMarginPx = (context.resources.displayMetrics.heightPixels * 0.08f - lineHeight).coerceAtLeast(density * 4f),
                     alpha = DanmakuPrefs.alphas[params.alphaIndex],
                 )
             }
@@ -101,19 +100,9 @@ class DanmakuOverlay(context: Context) : View(context) {
     companion object {
         /** 默认档位（与设置默认一致：18sp / 11s / 2 行 / alpha 档 1）。 */
         val DEFAULT_PARAMS = Params(sizeSp = DanmakuPrefs.size(1), travelSec = DanmakuPrefs.travelSec(1), rows = DanmakuPrefs.rows(1), alphaIndex = 1)
-
-        /** 真实弹幕下一条距当前 8s 以上视为“稀疏”，启动循环补位。 */
-        private const val GAP_FILL_MS = 8_000L
-        /** 跨集保留的补位池上限，避免连续多集后补位节奏过密。 */
-        private const val MAX_BRIDGE_POOL = 300
     }
     private val shots = mutableListOf<DanmakuContinuity.Shot>()
     private val pending = mutableListOf<Pending>()
-    /** 弹幕池：真实弹幕耗尽后循环回收投放（冷门剧弹幕稀疏时保证画面始终有弹幕流）。 */
-    private val pool = mutableListOf<String>()
-    private var loopIndex = 0
-    /** 下次循环补位投放的播放位置（playhead 时间戳；<=0 表示待初始化，seek 跳变时归零重置）。 */
-    private var nextLoopEmitMs = 0L
     private var running = false
     private var lastFrameMs = 0L
     /** 播放位置（由宿主每帧推进，假数据模式下由内部时钟模拟）。 */
@@ -124,6 +113,8 @@ class DanmakuOverlay(context: Context) : View(context) {
     private var playheadAnchorMs = 0L
     /** 宿主注入的视频真实时钟（每帧读取，暂停/缓冲/seek/倍速自动对齐）；为空时回退内部外推。 */
     var playheadProvider: (() -> Long)? = null
+    /** 宿主注入的视频画面矩形（相对本层坐标）；为空时用整层，避免弹幕飘到画面外的黑边。 */
+    var videoBoundsProvider: (() -> RectF?)? = null
     private var lastPlayheadMs = 0L
 
     // ---------- 宿主接口 ----------
@@ -137,7 +128,6 @@ class DanmakuOverlay(context: Context) : View(context) {
 
     /** 追加一批弹幕（分页拉取合并；已发射的滚动条不受影响）。 */
     fun append(items: List<Pair<Long, String>>) {
-        items.forEach { pool.add(it.second) }
         pending.addAll(items.map { Pending(it.first, it.second) })
         pending.sortBy { it.timeMs }
         if (items.isNotEmpty()) ensureRunning()
@@ -151,7 +141,6 @@ class DanmakuOverlay(context: Context) : View(context) {
         playheadAnchorMs = positionMs
         if (positionMs < playheadMs) {  // seek 回退清屏，循环补位节奏重新起算
             shots.clear()
-            nextLoopEmitMs = 0L
         }
         playheadMs = positionMs
         if (playing) ensureRunning()
@@ -159,16 +148,14 @@ class DanmakuOverlay(context: Context) : View(context) {
 
     /**
      * 自动连播跨到下一集：不清空在屏弹幕，让上一集未滚完的弹幕继续向左滚出，
-     * 新集弹幕从右缘陆续接上；只作废旧集待发队列并重置新集的时钟基与补位节奏。
+     * 新集弹幕从右缘陆续接上；只作废旧集待发队列并重置新集的时钟基。
      * 手动选集仍走 [shutdown] 从新集零点开始。
      */
     fun bridgeToNextEpisode() {
         pending.clear()
-        if (pool.size > MAX_BRIDGE_POOL) pool.subList(0, pool.size - MAX_BRIDGE_POOL).clear()
         playheadMs = 0L
         playheadAnchorMs = 0L
         playheadAnchorRealtime = SystemClock.elapsedRealtime()
-        nextLoopEmitMs = 0L
         lastPlayheadMs = 0L
         ensureRunning()
         invalidate()
@@ -181,9 +168,6 @@ class DanmakuOverlay(context: Context) : View(context) {
         running = false
         pending.clear()
         shots.clear()
-        pool.clear()
-        loopIndex = 0
-        nextLoopEmitMs = 0L
         playheadMs = 0
         playheadMoving = false
         playheadRate = 1f
@@ -209,12 +193,14 @@ class DanmakuOverlay(context: Context) : View(context) {
         return playheadAnchorMs + (elapsed * playheadRate).toLong()
     }
 
-    private fun rowBottom(row: Int): Float =
-        style.topMarginPx + (row + 1) * style.lineHeightPx
+    private fun rowBottom(row: Int, bounds: RectF): Float {
+        val topMargin = (bounds.height() * 0.08f - style.lineHeightPx).coerceAtLeast(4f * context.resources.displayMetrics.density)
+        return bounds.top + topMargin + (row + 1) * style.lineHeightPx
+    }
 
-    private fun rowOccupied(row: Int, width: Float): Boolean =
+    private fun rowOccupied(row: Int, bounds: RectF): Boolean =
         // 行占用：该行最后一条的尾部尚未离开右缘 + 行距余量
-        DanmakuContinuity.rowOccupied(shots, row, width, style.lineHeightPx * 0.6f)
+        DanmakuContinuity.rowOccupied(shots, row, bounds.right, style.lineHeightPx * 0.6f)
 
     override fun onDraw(canvas: Canvas) {
         if (!running) return
@@ -228,14 +214,14 @@ class DanmakuOverlay(context: Context) : View(context) {
         val dt = DanmakuContinuity.dtOf(head, prevHead, nowMs - lastFrameMs, provider != null)
         lastFrameMs = nowMs
         val moving = playheadMoving && (provider == null || dt > 0L)
-        val width = width.toFloat()
+        val bounds = videoBoundsProvider?.invoke() ?: RectF(0f, 0f, width.toFloat(), height.toFloat())
         // 字号先于测量设置（发射时要量文本宽，避免用旧档位尺寸测量）
         paint.textSize = style.textSizePx
         strokePaint.textSize = style.textSizePx
 
         // 1. 推进滚动
         val dx = if (moving) style.speedPxPerSec * dt / 1000f else 0f
-        shots.removeAll { s -> s.x + s.textWidth < -style.lineHeightPx }
+        shots.removeAll { s -> s.x + s.textWidth < bounds.left - style.lineHeightPx }
         shots.forEach { it.x -= dx }
 
         // 2. 发射到达的真实弹幕
@@ -244,31 +230,17 @@ class DanmakuOverlay(context: Context) : View(context) {
         }
         while (pending.isNotEmpty() && pending.first().timeMs <= head) {
             val item = pending.removeAt(0)
-            emitShot(item.text, width)
+            emitShot(item.text, bounds)
         }
 
-        // 3. 循环补位：真实弹幕耗尽或稀疏（下一条 8s 开外）时，从池中轮询回收投放，
-        //    冷门剧画面上始终保有弹幕流；节奏随池子大小自适应（池大则密）。
-        if (moving && pool.isNotEmpty()) {
-            val nextRealMs = pending.firstOrNull()?.timeMs ?: Long.MAX_VALUE
-            if (head + GAP_FILL_MS < nextRealMs) {
-                if (nextLoopEmitMs <= 0L) nextLoopEmitMs = head
-                if (head >= nextLoopEmitMs) {
-                    emitShot(pool[loopIndex % pool.size], width)
-                    loopIndex++
-                    nextLoopEmitMs = head + loopIntervalMs()
-                }
-            }
-        }
-
-        // 4. 绘制
-        if (shots.isEmpty() && pending.isEmpty() && (pool.isEmpty() || !playheadMoving)) {
+        // 3. 绘制
+        if (shots.isEmpty() && pending.isEmpty()) {
             running = false
             return
         }
         paint.color = Color.argb(style.alpha, 255, 255, 255)
         for (s in shots) {
-            val y = rowBottom(s.row) - style.lineHeightPx * 0.35f
+            val y = rowBottom(s.row, bounds) - style.lineHeightPx * 0.35f
             canvas.drawText(s.text, s.x, y, strokePaint)
             canvas.drawText(s.text, s.x, y, paint)
         }
@@ -276,17 +248,14 @@ class DanmakuOverlay(context: Context) : View(context) {
     }
 
     /** 发射一条弹幕进滚动状态（行全忙时丢弃——短剧弹幕密度低，罕见）。 */
-    private fun emitShot(text: String, width: Float) {
+    private fun emitShot(text: String, bounds: RectF) {
         val textWidth = paint.measureText(text)
         var row = -1
         for (r in 0 until style.maxRows) {
-            if (!rowOccupied(r, width)) { row = r; break }
+            if (!rowOccupied(r, bounds)) { row = r; break }
         }
-        if (row >= 0) shots.add(DanmakuContinuity.Shot(text, textWidth, width, row))
+        if (row >= 0) shots.add(DanmakuContinuity.Shot(text, textWidth, bounds.right, row))
     }
-
-    /** 循环补位投放间隔：池子越大节奏越密，2–6s 自适应。 */
-    private fun loopIntervalMs(): Long = (60_000L / pool.size).coerceIn(2_000L, 6_000L)
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()

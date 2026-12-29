@@ -2532,7 +2532,7 @@ class MainActivity: Activity() {
             val view=createReusablePlayerView(this,frameResizeMode())
             playerView=view; (host ?: root).addView(view,FrameLayout.LayoutParams(-1,-1))
             if(library.danmaku) {
-                danmakuOverlay=DanmakuOverlay(this).apply { restyle(currentDanmakuParams()); playheadProvider={ player?.currentPosition ?: 0L } }
+                danmakuOverlay=DanmakuOverlay(this).apply { restyle(currentDanmakuParams()); playheadProvider={ player?.currentPosition ?: 0L }; videoBoundsProvider={ danmakuVideoBounds() } }
                 (host ?: root).addView(danmakuOverlay,FrameLayout.LayoutParams(-1,-1))
             }
             hud=column().apply { setPadding(dp(widthDp()*.05f),dp(20),dp(widthDp()*.05f),(resources.displayMetrics.heightPixels*.05f).toInt()); background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(Color.TRANSPARENT,Color.argb(240,Color.red(bg),Color.green(bg),Color.blue(bg)))) }
@@ -3045,7 +3045,7 @@ class MainActivity: Activity() {
         library.danmaku=!library.danmaku
         if(library.danmaku) {
             if(danmakuOverlay==null) {
-                danmakuOverlay=DanmakuOverlay(this).apply { restyle(currentDanmakuParams()); playheadProvider={ player?.currentPosition ?: 0L } }
+                danmakuOverlay=DanmakuOverlay(this).apply { restyle(currentDanmakuParams()); playheadProvider={ player?.currentPosition ?: 0L }; videoBoundsProvider={ danmakuVideoBounds() } }
                 root.addView(danmakuOverlay,root.indexOfChild(hud.parent as View).coerceAtLeast(1))
                 startDanmakuFetch()
             }
@@ -3113,6 +3113,20 @@ class MainActivity: Activity() {
     }
     private fun stopDanmakuFetch() {
         danmakuJob?.cancel(true); danmakuJob=null
+    }
+    /** 弹幕活动范围对齐视频实际画面（FIT 竖屏居中时只覆盖画面，不飘到两侧黑边）。 */
+    private fun danmakuVideoBounds(): android.graphics.RectF? {
+        val overlay=danmakuOverlay ?: return null
+        val frame=playerView?.findViewById<View>(androidx.media3.ui.R.id.exo_content_frame) ?: return null
+        val videoRect=android.graphics.Rect()
+        val overlayRect=android.graphics.Rect()
+        if(!frame.getGlobalVisibleRect(videoRect) || !overlay.getGlobalVisibleRect(overlayRect)) return null
+        if(videoRect.width()<=0 || videoRect.height()<=0) return null
+        return android.graphics.RectF(
+            (videoRect.left-overlayRect.left).toFloat(),
+            (videoRect.top-overlayRect.top).toFloat(),
+            (videoRect.right-overlayRect.left).toFloat(),
+            (videoRect.bottom-overlayRect.top).toFloat())
     }
     /** 弹幕样式摘要（设置页与菜单共用）。 */
     private fun danmakuStyleSummary() =
