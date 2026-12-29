@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10202,
-  "versionName": "1.2.2",
+  "versionCode": 10203,
+  "versionName": "1.2.3",
   "minSdk": 24,
-  "tag": "kotlin-v1.2.2",
+  "tag": "kotlin-v1.2.3",
   "sourceCommit": "954e731477bd243cbe43602143582a4cc4b90453",
   "apk": {
-    "name": "hongguotv-kotlin-1.2.2-android7.apk",
-    "size": 3045170,
-    "sha256": "c406944782e55ca9cf654464d38a6d2fe02c58e528b25d984601e41877164739"
+    "name": "hongguotv-kotlin-1.2.3-android7.apk",
+    "size": 3046014,
+    "sha256": "08c1773726afcefdc554251cb2db6ee5f868b21fe9957399ebd81d73854a0d6b"
   },
-  "notes": "修复日出日落时区偏移、日间亮白主题焦点与对比度、选集翻组焦点保持、播放页选集焦点"
+  "notes": "自动主题新增白天与夜间对应主题的独立设置"
 }
