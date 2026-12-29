@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10208,
-  "versionName": "1.2.8",
+  "versionCode": 10209,
+  "versionName": "1.2.9",
   "minSdk": 24,
-  "tag": "kotlin-v1.2.8",
-  "sourceCommit": "5ae0d576f00dc73cfb7929177c0cef2406e3c6f1",
+  "tag": "kotlin-v1.2.9",
+  "sourceCommit": "447dfb78d01d4c3b4b65958604d6b89dd1592916",
   "apk": {
-    "name": "hongguotv-kotlin-1.2.8-android7.apk",
-    "size": 3051717,
-    "sha256": "a3691e794c8e94e93245afad2c11302d588a878558fd55041683e3cd86c6e9e0"
+    "name": "hongguotv-kotlin-1.2.9-android7.apk",
+    "size": 3051798,
+    "sha256": "d9f9006d13c3c3e1e920486d2c9165852eb8944d81633e3ed4294935d0b40259"
   },
-  "notes": "修复启动闪退；打开应用自动后台检查下载、播放时暂停、点版本直接安装；外观主题切换即时重绘，自动昼夜模式选项同步生效。"
+  "notes": "弹幕严格按视频时间轴发射，移除与剧情无关的循环补位；弹幕范围对齐实际画面，不再飘到两侧黑边。"
 }
