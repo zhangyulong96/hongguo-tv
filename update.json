@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10204,
-  "versionName": "1.2.4",
+  "versionCode": 10205,
+  "versionName": "1.2.5",
   "minSdk": 24,
-  "tag": "kotlin-v1.2.4",
-  "sourceCommit": "954e731477bd243cbe43602143582a4cc4b90453",
+  "tag": "kotlin-v1.2.5",
+  "sourceCommit": "523db95388b4077e8fdadcb9eb0d96c8489ca38a",
   "apk": {
-    "name": "hongguotv-kotlin-1.2.4-android7.apk",
-    "size": 3047197,
-    "sha256": "c8b6f626e899b828a4f9f8d0d56066455394d70cd5c750791632ebd9d5ae5c64"
+    "name": "hongguotv-kotlin-1.2.5-android7.apk",
+    "size": 3051198,
+    "sha256": "92bcb81322b767aa8eb9d445f6701bc94f38281f3da7dfdcdd24e4bba0e3c294"
   },
-  "notes": "新增暖纸书卷、深海蓝调、松林墨绿、暮紫夜读四套主题"
+  "notes": "新增下一季自动续播开关，修复偶发断链与弹幕跨集接续，优化弹幕设置滑块焦点态与外观主题切换"
 }
