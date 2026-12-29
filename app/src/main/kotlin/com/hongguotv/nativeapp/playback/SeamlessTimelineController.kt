@@ -25,6 +25,7 @@ class SeamlessTimelineController(
     private var updating = false
     private var stallTicks = 0
     private var lastStallPos = -1L
+    private var lastAppendSkip = ""
 
     val size: Int get() = concat?.size ?: 0
     val appendKey: String get() = appendedKey
@@ -34,6 +35,7 @@ class SeamlessTimelineController(
         concat = it
         appendedKey = ""
         updating = false
+        lastAppendSkip = ""
         resetStall()
     }
 
@@ -41,6 +43,7 @@ class SeamlessTimelineController(
         concat = null
         appendedKey = ""
         updating = false
+        lastAppendSkip = ""
         resetStall()
     }
 
@@ -61,7 +64,7 @@ class SeamlessTimelineController(
         sourceFactory: () -> MediaSource?,
     ): Boolean {
         val c = concat ?: return false
-        if (!SeamlessWindowPolicy.canAppend(
+        val blocker = SeamlessWindowPolicy.appendBlocker(
                 windowSize = c.size,
                 appendedKey = appendedKey,
                 key = key,
@@ -69,8 +72,19 @@ class SeamlessTimelineController(
                 currentMediaId = player.currentMediaItem?.mediaId,
                 expectedMediaId = expectedMediaId,
                 updating = updating,
-            )) return false
-        val source = sourceFactory() ?: return false
+            )
+        if (blocker != null) {
+            // 同一原因只打一次，避免 tick 重试期间刷屏；状态变化后再次打印。
+            if (blocker != lastAppendSkip) log("Next episode append skipped reason=$blocker")
+            lastAppendSkip = blocker
+            return false
+        }
+        val source = sourceFactory() ?: run {
+            if (lastAppendSkip != "detachFailed") log("Next episode append skipped reason=detachFailed")
+            lastAppendSkip = "detachFailed"
+            return false
+        }
+        lastAppendSkip = ""
         c.addMediaSource(source)
         appendedKey = key
         log("Next episode appended to timeline size=${c.size} episode=$mediaId")

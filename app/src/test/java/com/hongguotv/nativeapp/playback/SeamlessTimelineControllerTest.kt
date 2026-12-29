@@ -77,6 +77,26 @@ class SeamlessTimelineControllerTest {
         assertEquals("k1", c.appendKey)
     }
 
+    @Test fun tryAppendRetrySucceedsAfterTrimLockAndLogsSkipOnce() {
+        val queued = ArrayList<Runnable>()
+        val logs = ArrayList<String>()
+        val c = SeamlessTimelineController({ queued.add(it) }) { logs.add(it) }
+        c.reset().apply { repeat(2) { addMediaSource(fakeSource()) } }
+        assertTrue(c.trimIfStable(fakePlayer(position = 3_000L, index = 1), true, false, {}))
+        assertEquals("", c.appendKey)
+        var factoryCalls = 0
+        val factory = { factoryCalls++; fakeSource() }
+        assertFalse(c.tryAppend(fakePlayer(), "k1", "101", "102", factory))
+        assertFalse(c.tryAppend(fakePlayer(), "k1", "101", "102", factory))
+        assertEquals(2, logs.size)
+        assertEquals("Next episode append skipped reason=updating", logs.last())
+        queued.removeAt(0).run()
+        assertTrue(c.tryAppend(fakePlayer(), "k1", "101", "102", factory))
+        assertEquals(2, c.size)
+        assertEquals(1, factoryCalls)
+        assertEquals("Next episode appended to timeline size=2 episode=102", logs.last())
+    }
+
     @Test fun trimWaitsForThreeSecondsAndReleasesLockOnPost() {
         val queued = ArrayList<Runnable>()
         val c = controllerWith(windowSize = 2, post = { queued.add(it) })

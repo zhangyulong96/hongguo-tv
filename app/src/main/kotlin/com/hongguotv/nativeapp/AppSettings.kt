@@ -12,7 +12,7 @@ import com.hongguotv.core.DanmakuPrefs
 internal object AppSettings {
     private const val FILE = "native-settings-v1"
     val SETTING_KEYS = setOf(
-        "quality", "playbackSpeed", "autoNext", "contentType", "frameMode", "rankBoard",
+        "quality", "playbackSpeed", "autoNext", "autoNextSeason", "contentType", "frameMode", "rankBoard",
         "danmaku", "danmakuSize", "danmakuSpeed", "danmakuRows", "danmakuAlpha",
         "startTabLabel", "randomAutoplay", "recommendPortrait", "visualTheme", "dayTheme", "nightTheme", "decoderMode", "navPosition",
     )

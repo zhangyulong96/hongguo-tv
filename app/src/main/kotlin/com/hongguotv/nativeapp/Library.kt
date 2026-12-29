@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.hongguotv.core.*
+import com.hongguotv.nativeapp.playback.SeasonContinuation
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -211,6 +212,10 @@ class Library(context: Context) {
     var autoNext: Boolean
         get() = state().settings.autoNext
         set(value) { if (value != autoNext) { state().settings = state().settings.copy(autoNext = value); put("autoNext", value) } }
+    /** 当季最后一集播完后是否自动连播下一季；依附自动连播总开关，仅本机偏好，默认开启。 */
+    var autoNextSeason: Boolean
+        get() = AppSettings.getBoolean("autoNextSeason", SeasonContinuation.DEFAULT_AUTO_NEXT_SEASON)
+        set(value) { put("autoNextSeason", value) }
     /** 随心看是否点开即自动播放、播完自动接下一部推荐；仅本机偏好，默认开启。 */
     var randomAutoplay: Boolean
         get() = AppSettings.getBoolean("randomAutoplay", true)

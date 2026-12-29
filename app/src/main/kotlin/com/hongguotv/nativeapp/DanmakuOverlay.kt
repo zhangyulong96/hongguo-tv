@@ -11,6 +11,27 @@ import android.view.View
 import com.hongguotv.core.DanmakuPrefs
 
 /**
+ * 弹幕跨集接续的纯判据（无 Android 依赖，供回归测试直接驱动）。
+ * 跨集时保留在屏弹道与补位池，只重置新集时钟基与待发队列；
+ * 行占用按当前横坐标判断，避免新集时钟归零后旧判据失效。
+ */
+object DanmakuContinuity {
+    data class Shot(val text: String, val textWidth: Float, var x: Float, val row: Int)
+    data class Clock(val playheadMs: Long, val nextLoopEmitMs: Long, val lastPlayheadMs: Long)
+
+    fun bridgeClock(): Clock = Clock(0L, 0L, 0L)
+
+    fun rowOccupied(shots: List<Shot>, row: Int, width: Float, gapPx: Float): Boolean =
+        shots.any { it.row == row && it.x + it.textWidth + gapPx > width }
+
+    /** 视频时钟骤降超过 1 秒视为跨集/回退：本帧不推进滚动，但不清空在屏弹幕。 */
+    fun dtOf(head: Long, prevHead: Long, wallDt: Long, videoClock: Boolean): Long =
+        if (!videoClock) wallDt.coerceAtLeast(0L)
+        else if (head < prevHead - 1_000L) 0L
+        else (head - prevHead).coerceIn(0L, 300L)
+}
+
+/**
  * 弹幕渲染层（方案 B 第一步：假数据驱动，验证视觉参数）。
  *
  * 顶部横向飘字：每条弹幕从右缘进入、匀速左移、左缘消失。自绘 View 而非
@@ -54,15 +75,6 @@ class DanmakuOverlay(context: Context) : View(context) {
         }
     }
 
-    /** 一条已发射的弹幕（进入滚动状态）。 */
-    private class Shot(
-        val text: String,
-        val textWidth: Float,
-        var x: Float,
-        val row: Int,
-        val startAtMs: Long, // 发射时的播放位置（视频时钟）
-    )
-
     /** 待发射队列（按 timeMs 排序，播放位置到达时发射）。 */
     private data class Pending(val timeMs: Long, val text: String)
 
@@ -92,8 +104,10 @@ class DanmakuOverlay(context: Context) : View(context) {
 
         /** 真实弹幕下一条距当前 8s 以上视为“稀疏”，启动循环补位。 */
         private const val GAP_FILL_MS = 8_000L
+        /** 跨集保留的补位池上限，避免连续多集后补位节奏过密。 */
+        private const val MAX_BRIDGE_POOL = 300
     }
-    private val shots = mutableListOf<Shot>()
+    private val shots = mutableListOf<DanmakuContinuity.Shot>()
     private val pending = mutableListOf<Pending>()
     /** 弹幕池：真实弹幕耗尽后循环回收投放（冷门剧弹幕稀疏时保证画面始终有弹幕流）。 */
     private val pool = mutableListOf<String>()
@@ -143,6 +157,23 @@ class DanmakuOverlay(context: Context) : View(context) {
         if (playing) ensureRunning()
     }
 
+    /**
+     * 自动连播跨到下一集：不清空在屏弹幕，让上一集未滚完的弹幕继续向左滚出，
+     * 新集弹幕从右缘陆续接上；只作废旧集待发队列并重置新集的时钟基与补位节奏。
+     * 手动选集仍走 [shutdown] 从新集零点开始。
+     */
+    fun bridgeToNextEpisode() {
+        pending.clear()
+        if (pool.size > MAX_BRIDGE_POOL) pool.subList(0, pool.size - MAX_BRIDGE_POOL).clear()
+        playheadMs = 0L
+        playheadAnchorMs = 0L
+        playheadAnchorRealtime = SystemClock.elapsedRealtime()
+        nextLoopEmitMs = 0L
+        lastPlayheadMs = 0L
+        ensureRunning()
+        invalidate()
+    }
+
     /** 关闭层（切集/退出播放时）。播放头锚点必须一并归零——否则复用层时
      *  currentPlayhead() 仍按上一集片尾外推，新集首批弹幕被一次性“到点发射”，
      *  弹道全忙遭批量丢弃（连播只出第一条的根因）。 */
@@ -181,12 +212,9 @@ class DanmakuOverlay(context: Context) : View(context) {
     private fun rowBottom(row: Int): Float =
         style.topMarginPx + (row + 1) * style.lineHeightPx
 
-    private fun rowOccupied(row: Int, head: Long, width: Float): Boolean {
+    private fun rowOccupied(row: Int, width: Float): Boolean =
         // 行占用：该行最后一条的尾部尚未离开右缘 + 行距余量
-        return shots.any { s ->
-            s.row == row && (head - s.startAtMs) * style.speedPxPerSec / 1000f < s.textWidth + style.lineHeightPx * 0.6f
-        }
-    }
+        DanmakuContinuity.rowOccupied(shots, row, width, style.lineHeightPx * 0.6f)
 
     override fun onDraw(canvas: Canvas) {
         if (!running) return
@@ -197,7 +225,7 @@ class DanmakuOverlay(context: Context) : View(context) {
         val head = provider?.invoke()?.coerceAtLeast(0L) ?: currentPlayhead()
         val prevHead = lastPlayheadMs
         lastPlayheadMs = head
-        val dt = if (provider != null) (head - prevHead).coerceIn(0L, 300L) else (nowMs - lastFrameMs).coerceAtLeast(0)
+        val dt = DanmakuContinuity.dtOf(head, prevHead, nowMs - lastFrameMs, provider != null)
         lastFrameMs = nowMs
         val moving = playheadMoving && (provider == null || dt > 0L)
         val width = width.toFloat()
@@ -216,7 +244,7 @@ class DanmakuOverlay(context: Context) : View(context) {
         }
         while (pending.isNotEmpty() && pending.first().timeMs <= head) {
             val item = pending.removeAt(0)
-            emitShot(item.text, head, width)
+            emitShot(item.text, width)
         }
 
         // 3. 循环补位：真实弹幕耗尽或稀疏（下一条 8s 开外）时，从池中轮询回收投放，
@@ -226,7 +254,7 @@ class DanmakuOverlay(context: Context) : View(context) {
             if (head + GAP_FILL_MS < nextRealMs) {
                 if (nextLoopEmitMs <= 0L) nextLoopEmitMs = head
                 if (head >= nextLoopEmitMs) {
-                    emitShot(pool[loopIndex % pool.size], head, width)
+                    emitShot(pool[loopIndex % pool.size], width)
                     loopIndex++
                     nextLoopEmitMs = head + loopIntervalMs()
                 }
@@ -248,13 +276,13 @@ class DanmakuOverlay(context: Context) : View(context) {
     }
 
     /** 发射一条弹幕进滚动状态（行全忙时丢弃——短剧弹幕密度低，罕见）。 */
-    private fun emitShot(text: String, head: Long, width: Float) {
+    private fun emitShot(text: String, width: Float) {
         val textWidth = paint.measureText(text)
         var row = -1
         for (r in 0 until style.maxRows) {
-            if (!rowOccupied(r, head, width)) { row = r; break }
+            if (!rowOccupied(r, width)) { row = r; break }
         }
-        if (row >= 0) shots.add(Shot(text, textWidth, width, row, head))
+        if (row >= 0) shots.add(DanmakuContinuity.Shot(text, textWidth, width, row))
     }
 
     /** 循环补位投放间隔：池子越大节奏越密，2–6s 自适应。 */

@@ -42,11 +42,28 @@ object SeamlessWindowPolicy {
         expectedMediaId: String,
         updating: Boolean = false,
         maxWindowSize: Int = Limits.MAX_WINDOW_SIZE,
-    ): Boolean = !updating &&
-        windowSize <= maxWindowSize &&
-        appendedKey != key &&
-        state == State.READY &&
-        currentMediaId == expectedMediaId
+    ): Boolean = appendBlocker(
+        windowSize, appendedKey, key, state, currentMediaId, expectedMediaId, updating, maxWindowSize,
+    ) == null
+
+    /** 与 [canAppend] 等价，返回具体的拒绝原因供定位时序竞态。 */
+    fun appendBlocker(
+        windowSize: Int,
+        appendedKey: String,
+        key: String,
+        state: State,
+        currentMediaId: String?,
+        expectedMediaId: String,
+        updating: Boolean = false,
+        maxWindowSize: Int = Limits.MAX_WINDOW_SIZE,
+    ): String? = when {
+        updating -> "updating"
+        windowSize > maxWindowSize -> "windowSize=$windowSize"
+        appendedKey == key -> "duplicateKey=$key"
+        state != State.READY -> "state=$state"
+        currentMediaId != expectedMediaId -> "mediaId=$currentMediaId expected=$expectedMediaId"
+        else -> null
+    }
 
     /**
      * 移除已播完的前一段。

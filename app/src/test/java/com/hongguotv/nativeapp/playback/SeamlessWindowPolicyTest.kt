@@ -39,6 +39,15 @@ class SeamlessWindowPolicyTest {
         assertFalse(canAppendBase(currentMediaId = "100"))
     }
 
+    @Test fun appendBlockerReportsWhyTrimRaceRejectedAppend() {
+        assertEquals("updating", p.appendBlocker(1, "", "next:1080", State.READY, "101", "101", true))
+        assertEquals("windowSize=3", p.appendBlocker(3, "", "next:1080", State.READY, "101", "101"))
+        assertEquals("duplicateKey=next:1080", p.appendBlocker(1, "next:1080", "next:1080", State.READY, "101", "101"))
+        assertEquals("state=BUFFERING", p.appendBlocker(1, "", "next:1080", State.BUFFERING, "101", "101"))
+        assertEquals("mediaId=100 expected=101", p.appendBlocker(1, "", "next:1080", State.READY, "100", "101"))
+        assertEquals(null, p.appendBlocker(1, "", "next:1080", State.READY, "101", "101"))
+    }
+
     private fun canTrimBase(
         updating: Boolean = false,
         playbackReady: Boolean = true,

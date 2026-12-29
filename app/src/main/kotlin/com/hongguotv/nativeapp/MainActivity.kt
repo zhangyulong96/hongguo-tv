@@ -26,6 +26,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import com.hongguotv.core.*
 import com.hongguotv.nativeapp.playback.SeamlessTimelineController
+import com.hongguotv.nativeapp.playback.SeasonContinuation
 import com.hongguotv.nativeapp.playback.createReusablePlayerView
 import java.util.concurrent.Executors
 
@@ -54,6 +55,8 @@ class MainActivity: Activity() {
     private var pendingNextVideo: RemoteVideo?=null
     private var pendingNextHttp: okhttp3.OkHttpClient?=null
     private var readySince=0L
+    /** 幂等标记：STATE_ENDED 的连播处理可能由 listener 或 tick 看门狗先触发。 */
+    private var endedHandled=false
     // Verified-downgrade state (upstream 2026-11-14 capability port): the picked tier,
     // its real coded size from the MP4 header, and the full ladder of this episode.
     private var autoDowngrades=0
@@ -312,6 +315,9 @@ class MainActivity: Activity() {
                 if(::hud.isInitialized && hud.visibility==View.VISIBLE) updatePlaybackText()
                 syncTimelineEpisode()
                 maybeAdvanceTimelineWindow()
+                retryPrefetchedAppend()
+                // listener 漏回调 STATE_ENDED 时由 tick 兜底，避免停在片尾。
+                player?.let { if(it.playbackState==Player.STATE_ENDED) onEpisodeEnded(it) }
                 maybePrefetch()
                 // 电视固件在 ConcatenatingMediaSource 滚动窗口追加后偶发停在 READY 或 BUFFERING
                 // 且缓冲为 0、既不报错也不推进；连续 3 秒检测到该状态就重建播放器恢复连播。
@@ -1670,7 +1676,12 @@ class MainActivity: Activity() {
                     library.autoNext=!library.autoNext
                     autoNextButton.text="自动连播  ·  ${if(library.autoNext) "开启" else "关闭"}"
                 }
-                listOf(qualityButton,defaultSpeed,frame,decoderModeButton,autoNextButton)
+                lateinit var autoNextSeasonButton: TextView
+                autoNextSeasonButton=setting("自动播放下一季  ·  ${if(library.autoNextSeason) "开启" else "关闭"}") {
+                    library.autoNextSeason=!library.autoNextSeason
+                    autoNextSeasonButton.text="自动播放下一季  ·  ${if(library.autoNextSeason) "开启" else "关闭"}"
+                }
+                listOf(qualityButton,defaultSpeed,frame,decoderModeButton,autoNextButton,autoNextSeasonButton)
             },
             "随心看" to {
                 lateinit var randomAutoplayButton: TextView
@@ -2478,6 +2489,7 @@ class MainActivity: Activity() {
         var firstReady=true; var firstFrame=true
         if(!recovering) recovery.reset()
         autoRecovery=false; readySince=0; startPosition=position.coerceAtLeast(0); requestedAutoplay=autoplay
+        endedHandled=false
         if(autoplay) sleepStopped=false
         if(!freeLookActive) screen="player"
         episodeIndex=selectedIndex; group=episodeIndex/20
@@ -2583,18 +2595,7 @@ class MainActivity: Activity() {
                     }
                     syncMediaSession()
                     if(state==Player.STATE_ENDED) {
-                        saveProgress(true)
-                        android.util.Log.i("HongguoTV","Episode ended autoNext: freeLook=$freeLookActive foreground=$foreground requested=$requestedAutoplay paused=$pausedForLifecycle autoNext=${library.autoNext} tab=$tab randomAutoplay=${library.randomAutoplay} episode=${episodeIndex+1}/${data.episodes.size}")
-                        if(sleepTimer.episodeEnded()) stopForSleep()
-                        else if(freeLookActive && foreground && requestedAutoplay && !pausedForLifecycle) {
-                            if(episodeIndex<data.episodes.lastIndex) playEpisode(episodeIndex+1)
-                            else moveFreeLook(1)
-                        }
-                        else if(foreground && requestedAutoplay && !pausedForLifecycle && (library.autoNext || (tab==5 && library.randomAutoplay))) {
-                            if(episodeIndex<data.episodes.lastIndex) playEpisode(episodeIndex+1)
-                            else autoNextSeason(data)
-                        }
-                        else { requestedAutoplay=false; p.pause(); playbackText.text="本集已结束"; showPanel() }
+                        onEpisodeEnded(p)
                     }
                 }
                 override fun onRenderedFirstFrame() {
@@ -2659,6 +2660,11 @@ class MainActivity: Activity() {
     private var seasonSwitchJob: java.util.concurrent.Future<*>?=null
     private fun autoNextSeason(data: Detail) {
         if(autoSeasonPending) return
+        if(!(tab==5 && library.randomAutoplay) &&
+            !SeasonContinuation.shouldResolveNextSeason(library.autoNext,library.autoNextSeason)) {
+            finishSeason()
+            return
+        }
         autoSeasonPending=true
         val series=data.series
         val cached=relatedSeasons
@@ -2668,6 +2674,10 @@ class MainActivity: Activity() {
                 val next=(randomItems+pool).filterNot { it.id==current || it.id in library.hidden() }
                     .distinctBy { it.id }.randomOrNull()
                 if(next!=null) { autoSeasonPending=false; openDetail(next,resume=true,autoplay=true,fromStart=true); return }
+            }
+            if(!SeasonContinuation.shouldResolveNextSeason(library.autoNext,library.autoNextSeason)) {
+                finishSeason()
+                return
             }
             val next=com.hongguotv.core.NextSeason.resolve(series,seasons)
             if(next!=null) openDetail(next,resume=true,autoplay=true,fromStart=true) else finishSeason()
@@ -2716,7 +2726,7 @@ class MainActivity: Activity() {
         cancelPrefetch(); saveProgress(); library.flush(); invalidatePage()
         if(::playbackTitle.isInitialized) playbackTitle.text="${data.series.title}  ·  第 ${episodeIndex+1} 集"
         if(::hud.isInitialized && hud.visibility==View.VISIBLE) updatePlaybackText()
-        danmakuOverlay?.shutdown(); startDanmakuFetch(); syncMediaSession()
+        danmakuOverlay?.bridgeToNextEpisode(); startDanmakuFetch(); syncMediaSession()
         android.util.Log.i("HongguoTV","Timeline episode synced to ${episodeIndex+1} item=${p.currentMediaItemIndex}")
     }
     // 滚动窗口：只在自动跨段后稳定播放 3 秒才移除已播完的前置片段，
@@ -2725,6 +2735,31 @@ class MainActivity: Activity() {
         val p=player ?: return
         if(player!==p) return
         timeline.trimIfStable(p,playbackReady,playError) { maybePrefetch() }
+    }
+    /** 预取完成后的单次追加若撞上 trim 时序会静默失败；每 tick 补试直到窗口补满或 slot 失效。 */
+    private fun retryPrefetchedAppend() {
+        val p=player ?: return; val data=detail ?: return
+        if(player!==p || timeline.size>=2 || !playbackReady || playError) return
+        val id=data.episodes.getOrNull(episodeIndex+1) ?: return
+        val key="$id:${library.maxQuality}"
+        if(preparedNext.isFresh(key)) appendPrefetchedToTimeline(key)
+    }
+    private fun onEpisodeEnded(p: Player) {
+        if(endedHandled) return
+        val data=detail ?: return
+        endedHandled=true
+        saveProgress(true)
+        android.util.Log.i("HongguoTV","Episode ended autoNext: freeLook=$freeLookActive foreground=$foreground requested=$requestedAutoplay paused=$pausedForLifecycle autoNext=${library.autoNext} autoNextSeason=${library.autoNextSeason} tab=$tab randomAutoplay=${library.randomAutoplay} episode=${episodeIndex+1}/${data.episodes.size}")
+        if(sleepTimer.episodeEnded()) stopForSleep()
+        else if(freeLookActive && foreground && requestedAutoplay && !pausedForLifecycle) {
+            if(episodeIndex<data.episodes.lastIndex) playEpisode(episodeIndex+1)
+            else moveFreeLook(1)
+        }
+        else if(foreground && requestedAutoplay && !pausedForLifecycle && (library.autoNext || (tab==5 && library.randomAutoplay))) {
+            if(episodeIndex<data.episodes.lastIndex) playEpisode(episodeIndex+1)
+            else autoNextSeason(data)
+        }
+        else { requestedAutoplay=false; p.pause(); playbackText.text="本集已结束"; showPanel() }
     }
     private fun appendPrefetchedToTimeline(key:String) {
         val p=player ?: return; val data=detail ?: return
@@ -3030,7 +3065,7 @@ class MainActivity: Activity() {
                     val fresh=page.items.filter { it.id !in seen }
                     fresh.forEach { seen.add(it.id) }
                     if(fresh.isNotEmpty()) main.post {
-                        // 校验同集（generation）且层还在——切集后 overlay 已 shutdown，自然丢弃
+                        // 校验同集（generation）且层还在——跨集/切集后待发队列已重置，旧任务结果不污染新集
                         if(danmakuOverlay!=null && generation==ticket && (screen=="player" || freeLookActive)) danmakuOverlay?.append(fresh.map { it.timeMs to it.text })
                     }
                     if(page.nextCursorMs<=cursor || page.nextCursorMs<0) {
@@ -3095,20 +3130,39 @@ class MainActivity: Activity() {
             return views
         }
         fun addSliderRow(title: String,count: Int,current: Int,label: (Int)->String,pick: (Int)->Unit): SeekBar {
-            content.addView(text(title,14f,muted).apply { setPadding(0,dp(10),0,dp(2)) })
+            val titleView=text(title,14f,muted).apply { setPadding(0,dp(10),0,dp(2)) }
+            content.addView(titleView)
             val line=row()
             val valueText=text(label(current),14f).apply { minWidth=dp(68); setPadding(dp(2),0,dp(10),0) }
             line.addView(valueText)
-            val seek=SeekBar(this).apply {
+            lateinit var seek: SeekBar
+            // 焦点态统一由此入口刷新：轨道加粗描边、滑块放大加焦点环、标题与档位值提亮。
+            fun repaint(focused: Boolean) {
+                val light=ThemeApplier.isLight
+                val h=dp(if(focused) 10 else 6)
+                val radius=dp(if(focused) 5 else 3).toFloat()
+                val trackBg=GradientDrawable().apply {
+                    setColor(if(light) TvStyle.outline else Color.argb(56,255,255,255))
+                    cornerRadius=radius; setSize(0,h)
+                    if(focused) setStroke(dp(2),TvStyle.focus)
+                }
+                val trackFill=GradientDrawable().apply { setColor(accent); cornerRadius=radius }
+                seek.progressDrawable=LayerDrawable(arrayOf(trackBg,ClipDrawable(trackFill,Gravity.START,ClipDrawable.HORIZONTAL)))
+                val thumbSize=dp(if(focused) 24 else 16)
+                seek.thumb=GradientDrawable().apply {
+                    shape=GradientDrawable.OVAL; setSize(thumbSize,thumbSize); setColor(accent)
+                    if(focused) setStroke(dp(3),TvStyle.focus)
+                }
+                seek.thumbOffset=thumbSize/2
+                titleView.setTextColor(if(focused) white else muted)
+                valueText.setTextColor(if(focused) accent else white)
+                valueText.textSize=if(focused) 15f else 14f
+            }
+            seek=SeekBar(this).apply {
                 max=count-1
                 progress=current
                 isFocusable=true
-                val light=ThemeApplier.isLight
-                progressDrawable=LayerDrawable(arrayOf(
-                    GradientDrawable().apply { setColor(if(light) TvStyle.outline else Color.argb(56,255,255,255)); cornerRadius=dp(3).toFloat(); setSize(0,dp(6)) },
-                    ClipDrawable(GradientDrawable().apply { setColor(accent); cornerRadius=dp(3).toFloat() },Gravity.START,ClipDrawable.HORIZONTAL)
-                ))
-                thumb=GradientDrawable().apply { shape=GradientDrawable.OVAL; setColor(accent); setSize(dp(18),dp(18)) }
+                setOnFocusChangeListener { _,focused -> repaint(focused) }
                 setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(s: SeekBar,p: Int,fromUser: Boolean) {
                         if(!fromUser) return
@@ -3119,6 +3173,7 @@ class MainActivity: Activity() {
                     override fun onStopTrackingTouch(s: SeekBar) {}
                 })
             }
+            repaint(false)
             line.addView(seek,LinearLayout.LayoutParams(0,-2,1f))
             content.addView(line)
             return seek
@@ -3223,6 +3278,7 @@ class MainActivity: Activity() {
         (playerView?.parent as? android.view.ViewGroup)?.removeView(playerView)
         (danmakuOverlay?.parent as? android.view.ViewGroup)?.removeView(danmakuOverlay)
         video?.close(); video=null; playerView?.player=null; playerView=null; stopDanmakuFetch(); danmakuOverlay?.shutdown(); danmakuOverlay=null; player?.release(); player=null; playbackReady=false; transportPlay=null; sleepButton=null
+        endedHandled=false
         timeline.clear()
         pendingNextVideo?.close(); pendingNextVideo=null
         closeTransport(pendingNextHttp); pendingNextHttp=null
