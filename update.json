@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10200,
-  "versionName": "1.2.0",
+  "versionCode": 10201,
+  "versionName": "1.2.1",
   "minSdk": 24,
-  "tag": "kotlin-v1.2.0",
-  "sourceCommit": "ee2662229947a03339dbaf4a9ee78d20d36a5189",
+  "tag": "kotlin-v1.2.1",
+  "sourceCommit": "954e731477bd243cbe43602143582a4cc4b90453",
   "apk": {
-    "name": "hongguotv-kotlin-1.2.0-android7.apk",
-    "size": 3044677,
-    "sha256": "bfe53a159ff229d5abe1a24dd4bf53f67fb6b9ea3cfe3fadf9feb0213b4ace40"
+    "name": "hongguotv-kotlin-1.2.1-android7.apk",
+    "size": 3044900,
+    "sha256": "eea66a889a9b9ddf1f9f1e0721652b4cfea66a742a4cd3caf7b7e4f7aac891e9"
   },
-  "notes": "弹幕与视频时钟同步；播放页倍速独立并置于暂停后；随心看左右切源缓存预取；返回键只关设置"
+  "notes": "抽出无缝连播滚动窗口与复用播放视图独立模块并补13项单测，播放行为不变"
 }
