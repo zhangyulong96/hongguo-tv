@@ -30,12 +30,13 @@ class TvTools(private val activity: Activity) {
     val showing: Boolean get()=dialog?.isShowing==true
     private var phone: java.io.Closeable?=null
     private fun dp(value: Int)=(value*activity.resources.displayMetrics.density).toInt()
-    private fun label(value: String,size: Float=17f)=TextView(activity).apply { text=value; textSize=size; setTextColor(Color.WHITE); setPadding(dp(8),dp(4),dp(8),dp(4)) }
+    private fun label(value: String,size: Float=17f)=TextView(activity).apply { text=value; textSize=size; setTextColor(TvStyle.text); setPadding(dp(8),dp(4),dp(8),dp(4)) }
     private fun column()=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(16),dp(4),dp(16),dp(8)) }
     private fun open(next: AlertDialog,anchor: View?) {
         dialog?.dismiss(); dialog=next
         next.setOnDismissListener { if(dialog===next) dialog=null; if(anchor?.isAttachedToWindow==true) anchor.requestFocus() }
         next.show()
+        ThemeApplier.styleDialog(next)
     }
     fun close() { dialog?.dismiss(); phone?.close(); phone=null }
     fun destroy() { close(); worker.shutdownNow() }
@@ -61,7 +62,12 @@ class TvTools(private val activity: Activity) {
             keys.forEach { key ->
                 val button=Button(activity).apply {
                     id=View.generateViewId(); text=key; minHeight=dp(42)
-                    backgroundTintList=android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_focused),intArrayOf()),intArrayOf(Color.rgb(255,99,76),Color.rgb(31,36,47)))
+                    fun paint(focused: Boolean) {
+                        background=TvStyle.shape(activity,if(focused) TvStyle.raised else TvStyle.surface,if(focused) TvStyle.focus else Color.TRANSPARENT,6)
+                        setTextColor(if(focused) TvStyle.focus else TvStyle.text)
+                    }
+                    paint(false)
+                    setOnFocusChangeListener { _,focused -> paint(focused) }
                     setOnClickListener { when(key) { "清空"->{ digits="";replace=false;value.text="—" }; "退格"->erase(); else->digit(key) } }
                 }
                 buttons+=button

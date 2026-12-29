@@ -135,6 +135,7 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
             if (from?.isAttachedToWindow == true) from.requestFocus()
         }
         next.show()
+        ThemeApplier.styleDialog(next)
         next.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { when { ready -> install(); available != null -> download(true); else -> check(true) } }
         next.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
             available?.let { preferences.edit().putString("deferred_name", it.versionName).putLong("deferred_until", System.currentTimeMillis()+24*60*60*1000L).apply() }

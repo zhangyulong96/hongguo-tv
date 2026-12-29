@@ -227,6 +227,14 @@ class Library(context: Context) {
     var visualTheme: String
         get() = AppSettings.getString("visualTheme", "dark")
         set(value) { put("visualTheme", value) }
+    /** 自动主题白天使用的具体主题（light/dark/eye/teal）；仅本机偏好，默认日间亮白。 */
+    var dayTheme: String
+        get() = AppSettings.getString("dayTheme", "light")
+        set(value) { put("dayTheme", value) }
+    /** 自动主题夜间使用的具体主题（light/dark/eye/teal）；仅本机偏好，默认夜间护眼。 */
+    var nightTheme: String
+        get() = AppSettings.getString("nightTheme", "eye")
+        set(value) { put("nightTheme", value) }
     /** 主导航栏位置（top/left）；仅本机偏好，默认上侧。 */
     var navPosition: String
         get() = AppSettings.getString("navPosition", "top")

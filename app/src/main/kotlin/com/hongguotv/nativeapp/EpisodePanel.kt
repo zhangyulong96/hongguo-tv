@@ -33,16 +33,17 @@ class EpisodePanel(
     fun show() {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.setOnDismissListener { closed() }
-        render(); dialog.show()
+        dialog.show()
         dialog.window?.apply {
             setBackgroundDrawableResource(android.R.color.transparent)
             setGravity(Gravity.END or Gravity.CENTER_VERTICAL)
             attributes=attributes.apply { x=(activity.resources.displayMetrics.widthPixels*.05f).toInt() }
             setLayout(minOf(dp(520),(activity.resources.displayMetrics.widthPixels*.8f).toInt()),(activity.resources.displayMetrics.heightPixels*.9f).toInt())
         }
+        render(null)
     }
     fun dismiss()=dialog.dismiss()
-    private fun render() {
+    private fun render(keepGroup: String?=null) {
         val content=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(14),dp(12),dp(14),dp(12)); setBackgroundColor(TvStyle.background) }
         content.addView(label("选集  /  正在看第 ${current+1} 集",20f))
         val actions=LinearLayout(activity)
@@ -52,8 +53,8 @@ class EpisodePanel(
         listOf(close,jump).forEach { actions.addView(it,LinearLayout.LayoutParams(0,-2,1f).apply { setMargins(dp(3),dp(3),dp(3),dp(3)) }) }
         content.addView(actions)
         val paging=LinearLayout(activity)
-        val previous=button("‹ 上一组") { group--; focused=group*20; render() }.apply { isEnabled=group>0; isFocusable=isEnabled; alpha=if(isEnabled) 1f else .4f }
-        val next=button("下一组 ›") { group++; focused=group*20; render() }.apply { isEnabled=(group+1)*20<count; isFocusable=isEnabled; alpha=if(isEnabled) 1f else .4f }
+        val previous=button("‹ 上一组") { if(group>0) { group--; focused=group*20; render("previous") } }.apply { isEnabled=group>0; isFocusable=isEnabled; alpha=if(isEnabled) 1f else .4f }
+        val next=button("下一组 ›") { if((group+1)*20<count) { group++; focused=group*20; render("next") } }.apply { isEnabled=(group+1)*20<count; isFocusable=isEnabled; alpha=if(isEnabled) 1f else .4f }
         listOf(previous,next).forEach { paging.addView(it,LinearLayout.LayoutParams(0,-2,1f).apply { setMargins(dp(3),dp(3),dp(3),dp(3)) }) }
         content.addView(paging)
         content.addView(label("第 ${group*20+1}—${minOf((group+1)*20,count)} 集 / 共 $count 集",14f))
@@ -82,6 +83,14 @@ class EpisodePanel(
         jump.nextFocusDownId=if(next.isFocusable) next.id else cells[minOf(4,cells.lastIndex)].id
         close.nextFocusLeftId=close.id; close.nextFocusRightId=jump.id; jump.nextFocusLeftId=close.id; jump.nextFocusRightId=jump.id
         dialog.setContentView(content)
-        cells[(focused-group*20).coerceIn(0,cells.lastIndex)].requestFocus()
+        val kept=when(keepGroup) {
+            "previous" -> previous.takeIf { it.isFocusable }
+            "next" -> next.takeIf { it.isFocusable }
+            else -> null
+        }
+        val target=kept ?: cells[(focused-group*20).coerceIn(0,cells.lastIndex)]
+        target.requestFocus()
+        // Dialog 窗口 attach 后系统可能重新分配焦点，补一次确保焦点落在当前集/翻页按钮。
+        target.post { if(dialog.isShowing && target.isAttachedToWindow) target.requestFocus() }
     }
 }

@@ -224,7 +224,7 @@ class MainActivity: Activity() {
         override fun run() {
             if(!foreground) return
             val changed=refreshVisualTheme()
-            if(!changed || TvTheme.fromKey(library.visualTheme)!=TvTheme.AUTO) return
+            if(!changed || library.visualTheme!=ThemeCatalog.AUTO_KEY) return
             main.removeCallbacks(this); main.postDelayed(this,600_000L)
         }
     }
@@ -341,7 +341,7 @@ class MainActivity: Activity() {
     private fun row()=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
     private fun focusStyle(view: View,selected: Boolean=false) {
         view.id=View.generateViewId(); view.isFocusable=true; view.isFocusableInTouchMode=true
-        // Focus ring is white across all buttons, matching the top nav's focus colour.
+        // 焦点框在深色主题为白、浅色主题为深色，保证各主题下可见。
         fun paint(focused: Boolean) { view.background=rounded(if(focused) TvStyle.raised else if(selected) TvStyle.raised else surface,if(focused) TvStyle.focus else Color.TRANSPARENT) }
         // Any button taking focus means no card is focused: collapse the title preview
         // row. Deterministic — does not depend on the card's focus-loss event firing.
@@ -365,7 +365,8 @@ class MainActivity: Activity() {
         // 平台再换参数时不必重新发版（详见 core/PlaybackConfig.kt）。
         initPlaybackConfig(); stamp("playbackConfig")
         window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-        library=Library(this); TvThemeApplier.apply(TvTheme.fromKey(library.visualTheme))
+        library=Library(this); ThemeApplier.apply(library.visualTheme,library.dayTheme,library.nightTheme)
+        ThemeApplier.addListener { refreshVisualTheme() }
         artwork=ArtworkLoader(this); tvTools=TvTools(this); root=FrameLayout(this).apply { setBackgroundColor(bg) }; setContentView(root)
         window.decorView.setBackgroundColor(bg)
         tab=tabLabels.indexOf(library.startTabLabel).coerceAtLeast(0)
@@ -815,8 +816,8 @@ class MainActivity: Activity() {
             val item=addButton(top,label,index==tab) { switchTab(index) }
             if(leftNav) (item.layoutParams as? LinearLayout.LayoutParams)?.apply { width=-1; bottomMargin=dp(6) }
             fun paint(focused: Boolean) {
-                item.setTextColor(if(focused) bg else if(index==tab) white else muted)
-                item.background=rounded(if(focused) TvStyle.focus else if(index==tab) Color.rgb(48,32,29) else Color.TRANSPARENT)
+                item.setTextColor(if(focused || index==tab) white else muted)
+                item.background=rounded(if(focused || index==tab) TvStyle.raised else Color.TRANSPARENT,if(focused) TvStyle.focus else Color.TRANSPARENT)
                 item.setTypeface(null,if(focused || index==tab) Typeface.BOLD else Typeface.NORMAL)
             }
             paint(false); item.setOnFocusChangeListener { _,focused ->
@@ -1698,6 +1699,17 @@ class MainActivity: Activity() {
             "外观与导航" to {
                 lateinit var visualThemeButton: TextView
                 visualThemeButton=setting("外观主题  ·  ${visualThemeSummary()}") { showThemePicker(visualThemeButton) }.apply { tag="visual-theme" }
+                val autoThemeItems=if(library.visualTheme==ThemeCatalog.AUTO_KEY) {
+                    lateinit var dayButton: TextView
+                    dayButton=setting("白天主题  ·  ${ThemeCatalog.dayFromKey(library.dayTheme).label}") {
+                        showAutoSlotThemePicker("白天主题",dayButton,isDay=true)
+                    }.apply { tag="auto-day-theme" }
+                    lateinit var nightButton: TextView
+                    nightButton=setting("夜间主题  ·  ${ThemeCatalog.nightFromKey(library.nightTheme).label}") {
+                        showAutoSlotThemePicker("夜间主题",nightButton,isDay=false)
+                    }.apply { tag="auto-night-theme" }
+                    listOf(dayButton,nightButton)
+                } else emptyList()
                 lateinit var startTab: TextView
                 startTab=setting("启动默认页  ·  ${library.startTabLabel}") {
                     tvTools.choose("启动默认页",tabLabels,startTab,{ index ->
@@ -1713,7 +1725,7 @@ class MainActivity: Activity() {
                         showCatalog()
                     })
                 }
-                listOf(visualThemeButton,startTab,navPositionButton)
+                listOf(visualThemeButton) + autoThemeItems + listOf(startTab,navPositionButton)
             },
             "账号与数据" to {
                 val account=setting("红果账号  ·  ${cloudAccount.accountLabel}") { cloudAccount.show() }
@@ -1791,19 +1803,27 @@ class MainActivity: Activity() {
     }
 
     private fun visualThemeSummary(): String {
-        val mode=TvTheme.fromKey(library.visualTheme)
-        return if(mode==TvTheme.AUTO) "自动 · ${if(Daylight.isDay()) "白天" else "夜间"}（${Daylight.label()}）" else mode.label
+        return if(library.visualTheme==ThemeCatalog.AUTO_KEY)
+            "自动 · ${ThemeCatalog.dayFromKey(library.dayTheme).label}/${ThemeCatalog.nightFromKey(library.nightTheme).label}（${Daylight.label()}）"
+        else ThemeCatalog.fromKey(library.visualTheme).label
     }
 
     private fun showThemePicker(anchor: View) {
-        val options=TvTheme.entries.map { theme ->
-            if(theme==TvTheme.AUTO) "自动 · ${if(Daylight.isDay()) "白天" else "夜间"}（${Daylight.label()}）" else theme.label
-        }
+        val options=ThemeCatalog.options.map { if(it.key==ThemeCatalog.AUTO_KEY) visualThemeSummary() else it.label }
         tvTools.choose("外观主题",options,anchor,{ index ->
-            val chosen=TvTheme.entries[index]
+            val chosen=ThemeCatalog.options[index]
             library.visualTheme=chosen.key
-            refreshVisualTheme(force=true)
             root.findViewWithTag<View>("visual-theme")?.requestFocus()
+        })
+    }
+
+    private fun showAutoSlotThemePicker(title: String, anchor: View, isDay: Boolean) {
+        val themes=ThemeCatalog.THEMES
+        val tag=if(isDay) "auto-day-theme" else "auto-night-theme"
+        tvTools.choose(title,themes.map { it.label },anchor,{ index ->
+            val chosen=themes[index]
+            if(isDay) library.dayTheme=chosen.key else library.nightTheme=chosen.key
+            root.findViewWithTag<View>(tag)?.let { v -> v.post { v.requestFocus() } }
         })
     }
 
@@ -1827,11 +1847,9 @@ class MainActivity: Activity() {
 
     /** 切换视觉主题并重建当前目录/设置页；播放中只更新窗口底色，不打断视频。 */
     private fun refreshVisualTheme(force: Boolean=false): Boolean {
-        val mode=TvTheme.fromKey(library.visualTheme)
-        val changed=force || TvThemeApplier.activeMode!=mode || TvThemeApplier.activeEffective!=mode.effective()
+        val changed=ThemeApplier.apply(library.visualTheme,library.dayTheme,library.nightTheme) || force
         if(!changed) return false
-        TvThemeApplier.apply(mode)
-        window.decorView.setBackgroundColor(TvStyle.background)
+        ThemeApplier.applyToWindow(this)
         if(::root.isInitialized) root.setBackgroundColor(TvStyle.background)
         freeLookView?.refreshTheme()
         if(screen=="catalog") {
@@ -2257,7 +2275,7 @@ class MainActivity: Activity() {
             fetchRelatedSeries(result.series)
         }, { problem -> error(body,problem) { openDetail(series,resume,detailAutoplay,fromStart) } })
     }
-    private fun showDetail(focusEpisode: Boolean) {
+    private fun showDetail(focusEpisode: Boolean,keepGroup: String?=null) {
         invalidatePage(); releaseCatalogViews(); screen="detail"; val data=detail ?: return showCatalog()
         val body=base("剧集详情")
         val scroll=ScrollView(this).apply { isVerticalScrollBarEnabled=false }; val content=column(); scroll.addView(content); body.addView(scroll,lp(-1,0).apply { weight=1f })
@@ -2293,9 +2311,9 @@ class MainActivity: Activity() {
         content.addView(hero)
         val groupRow=row(); groupRow.setPadding(0,dp(3),0,dp(5))
         val maxGroup=data.episodes.lastIndex/20; group=group.coerceIn(0,maxGroup)
-        val previous=addButton(groupRow,"‹ 上一组") { if(group>0) { group--; showDetail(true) } }.apply { isEnabled=group>0; isFocusable=group>0; alpha=if(group>0) 1f else .4f }
+        val previous=addButton(groupRow,"‹ 上一组") { if(group>0) { group--; showDetail(true,"previous") } }.apply { isEnabled=group>0; isFocusable=group>0; alpha=if(group>0) 1f else .4f }
         groupRow.addView(text("第 ${group*20+1}—${minOf((group+1)*20,data.episodes.size)} 集",16f).apply { gravity=Gravity.CENTER },lp(dp(190),dp(42)))
-        addButton(groupRow,"下一组 ›") { if(group<maxGroup) { group++; showDetail(true) } }.apply { isEnabled=group<maxGroup; isFocusable=group<maxGroup; alpha=if(group<maxGroup) 1f else .4f }
+        val nextGroup=addButton(groupRow,"下一组 ›") { if(group<maxGroup) { group++; showDetail(true,"next") } }.apply { isEnabled=group<maxGroup; isFocusable=group<maxGroup; alpha=if(group<maxGroup) 1f else .4f }
         lateinit var jump: TextView
         jump=addButton(groupRow,"跳转集数") { tvTools.episodePicker(data.episodes.size,episodeIndex,jump) { target -> episodeIndex=target; group=target/20; showDetail(true) } }
         content.addView(groupRow)
@@ -2309,6 +2327,12 @@ class MainActivity: Activity() {
         episodes.forEachIndexed { i,v -> v.nextFocusLeftId=if(i%10==0) v.id else episodes[i-1].id; v.nextFocusRightId=if(i%10==9 || i==episodes.lastIndex) v.id else episodes[i+1].id; if(i>=10) v.nextFocusUpId=episodes[i-10].id; v.nextFocusDownId=if(i+10<episodes.size) episodes[i+10].id else v.id }
         // Group/jump rebuilds reuse the cached related-seasons row (no second search).
         relatedSeasons?.takeIf { it.isNotEmpty() }?.let { appendRelatedRow(it) }
+        val kept=when(keepGroup) {
+            "previous" -> previous.takeIf { it.isFocusable }
+            "next" -> nextGroup.takeIf { it.isFocusable }
+            else -> null
+        }
+        if(kept!=null && kept.requestFocus()) return
         if(focusEpisode) episodes.getOrNull((episodeIndex-group*20).coerceIn(0,episodes.lastIndex))?.requestFocus() else play.requestFocus()
     }
     /**
@@ -3079,11 +3103,12 @@ class MainActivity: Activity() {
                 max=count-1
                 progress=current
                 isFocusable=true
+                val light=ThemeApplier.isLight
                 progressDrawable=LayerDrawable(arrayOf(
-                    GradientDrawable().apply { setColor(Color.argb(56,255,255,255)); cornerRadius=dp(3).toFloat(); setSize(0,dp(6)) },
-                    ClipDrawable(GradientDrawable().apply { setColor(Color.WHITE); cornerRadius=dp(3).toFloat() },Gravity.START,ClipDrawable.HORIZONTAL)
+                    GradientDrawable().apply { setColor(if(light) TvStyle.outline else Color.argb(56,255,255,255)); cornerRadius=dp(3).toFloat(); setSize(0,dp(6)) },
+                    ClipDrawable(GradientDrawable().apply { setColor(accent); cornerRadius=dp(3).toFloat() },Gravity.START,ClipDrawable.HORIZONTAL)
                 ))
-                thumb=GradientDrawable().apply { shape=GradientDrawable.OVAL; setColor(Color.WHITE); setSize(dp(18),dp(18)) }
+                thumb=GradientDrawable().apply { shape=GradientDrawable.OVAL; setColor(accent); setSize(dp(18),dp(18)) }
                 setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(s: SeekBar,p: Int,fromUser: Boolean) {
                         if(!fromUser) return
@@ -3161,6 +3186,7 @@ class MainActivity: Activity() {
         val next=EpisodePanel(this,data.episodes.size,episodeIndex,
             { current,view,located -> tvTools.episodePicker(data.episodes.size,current,view,located) },
             { selected ->
+                android.util.Log.i("HongguoTV","EpisodePanel select=$selected current=$episodeIndex")
                 if(selected==episodeIndex) episodePanel?.dismiss()
                 else { resumeOnClose=false; episodePanel?.dismiss(); playEpisode(selected) }
             },
@@ -3376,7 +3402,7 @@ class MainActivity: Activity() {
         super.onResume(); foreground=true; main.removeCallbacks(tick); main.post(tick)
         updater.resume()
         refreshVisualTheme(); main.removeCallbacks(themeCheck)
-        if(TvTheme.fromKey(library.visualTheme)==TvTheme.AUTO) main.postDelayed(themeCheck,600_000L)
+        if(library.visualTheme==ThemeCatalog.AUTO_KEY) main.postDelayed(themeCheck,600_000L)
         if(library.isLoaded) {
             if(initialCatalogPending) showCatalog(load=true,focusNav=true)
             else if(restoreStoppedPage) {
