@@ -25,7 +25,9 @@ import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
-/** Foreground-only updater: no background service, and no networking or prompts during playback. */
+/** Foreground-only updater: auto-checks/downloads on launch without prompting, and installs
+ *  the prepared APK when the user opens the version dialog. Playback immediately suspends
+ *  all update network I/O and polling; leaving playback resumes within a second. */
 class AppUpdater(private val activity: Activity, private val idle: () -> Boolean) {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
@@ -45,10 +47,9 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
     private var anchor: View? = null
     private var status = "当前版本 ${BuildConfig.VERSION_NAME}"
     private var retryAfter = 0L
-    /** VersionName of the update already prompted this session (versionCode now
-     *  increases per release, but the name is still the unique per-build key). */
-    private var promptedName: String? = null
+    private var checkedOnce = false
     private val auto get() = preferences.getBoolean("automatic", true)
+    private val readyName get() = preferences.getString("ready_name", null)
 
     init {
         // Replace-installs keep SharedPreferences: a fresh build must not inherit the
@@ -59,6 +60,7 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
             preferences.edit().putString("installed_version", BuildConfig.VERSION_NAME)
                 .remove("last_attempt").remove("deferred_code").remove("deferred_name").remove("deferred_until").apply()
         }
+        preferences.edit().remove("deferred_code").remove("deferred_name").remove("deferred_until").apply()
     }
     private val poll = object : Runnable {
         override fun run() {
@@ -68,28 +70,30 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
                 val last = preferences.getLong("last_attempt", 0)
                 val update = available
                 when {
-                    ready && update != null && promptedName != update.versionName && !deferred(update) -> { promptedName = update.versionName; show(activity.currentFocus) }
-                    update != null && !ready && now >= retryAfter -> download(false)
-                    now < last || now - last >= 6 * 60 * 60 * 1000L -> check(false)
+                    update != null && !ready && now >= retryAfter -> download()
+                    !checkedOnce || now < last || now - last >= 6 * 60 * 60 * 1000L -> check(false)
                 }
             }
             main.postDelayed(this, 15000)
         }
     }
     fun resume() {
-        active = true; main.removeCallbacks(poll); main.postDelayed(poll, 8000)
+        active = true; wake()
         if (permissionRequested) {
             permissionRequested = false
             if (Build.VERSION.SDK_INT >= 26 && activity.packageManager.canRequestPackageInstalls()) install()
             else { status = "安装权限未开启，可在这里再次安装"; show(anchor) }
         }
     }
+    /** Resume polling right after playback releases the player. */
+    fun wake() { if (active) { main.removeCallbacks(poll); main.postDelayed(poll, 1000) } }
     fun pause() {
         active = false; main.removeCallbacks(poll); interrupt()
         dialog?.dismiss()
     }
     fun interrupt() {
         generation++; task?.cancel(true); task = null; repository.cancel(); busy = false
+        main.removeCallbacks(poll)
     }
     fun destroy() {
         pause(); worker.shutdownNow()
@@ -97,9 +101,6 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
         Thread({ repository.close() }, "hongguotv-update-cleanup").start()
     }
     private fun updateStatus(text: String) { status = text; statusView?.text = text }
-    /** "Later" defers by versionName (unique per build), not by versionCode. */
-    private fun deferred(update: AppUpdate) = (preferences.getString("deferred_name", null) == update.versionName
-        && preferences.getLong("deferred_until", 0) > System.currentTimeMillis())
     private fun renderActions() {
         dialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.apply {
             text = when { busy -> "处理中…"; ready -> "安装新版"; available != null -> "下载新版"; else -> "检查更新" }
@@ -123,7 +124,7 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
             }
         })
         body.addView(TextView(activity).apply {
-            text = "只在应用前台浏览时检查，播放中不打扰。下载后需确认系统安装，收藏与观看记录保留。"; textSize = 13f; setTextColor(TvStyle.muted)
+            text = "打开应用后自动后台检查下载，点版本可直接安装；播放中不打扰。"; textSize = 13f; setTextColor(TvStyle.muted)
             setPadding(0, (8*dp).toInt(), 0, (8*dp).toInt())
         })
         val next = AlertDialog.Builder(activity).setTitle("版本与更新 · ${BuildConfig.VERSION_NAME}").setView(ScrollView(activity).apply { addView(body) })
@@ -136,13 +137,11 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
         }
         next.show()
         ThemeApplier.styleDialog(next)
-        next.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { when { ready -> install(); available != null -> download(true); else -> check(true) } }
-        next.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
-            available?.let { preferences.edit().putString("deferred_name", it.versionName).putLong("deferred_until", System.currentTimeMillis()+24*60*60*1000L).apply() }
-            next.dismiss()
-        }
+        next.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { when { ready -> install(); available != null -> download(); else -> check(true) } }
+        next.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener { next.dismiss() }
         renderActions()
         next.getButton(AlertDialog.BUTTON_POSITIVE).post { if (dialog === next) next.getButton(AlertDialog.BUTTON_POSITIVE).requestFocus() }
+        if (available == null && !busy) check(true)
     }
     private fun <T> work(action: () -> T, done: (T) -> Unit) {
         busy = true; renderActions(); val ticket = ++generation
@@ -154,6 +153,8 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
                 Log.w("HongguoTV", "AppUpdater work failed: ${e.javaClass.simpleName}: ${e.message}")
                 main.post { if (active && generation == ticket) {
                     busy = false; ready = false; retryAfter = System.currentTimeMillis()+30*60*1000L
+                    preferences.edit().remove("ready_name").apply()
+                    worker.execute { apk.delete() }
                     updateStatus(if (e is IOException) e.message ?: "更新失败，请重试" else "更新校验失败，请重试"); renderActions()
                 } }
             }
@@ -161,22 +162,45 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
     }
     private fun check(manual: Boolean) {
         if (busy || !active || !idle()) return
+        checkedOnce = true
         Log.i("HongguoTV", "AppUpdater.check manual=$manual installed=${BuildConfig.VERSION_NAME} channel=${AppUpdate.RELEASE_CHANNEL}")
         preferences.edit().putLong("last_attempt", System.currentTimeMillis()).apply()
         updateStatus("正在检查新版…")
-        work({ repository.latest() }) { update ->
-            available = update.takeIf { it.newerThan(BuildConfig.VERSION_NAME, Build.VERSION.SDK_INT) }; ready = false
-            Log.i("HongguoTV", "AppUpdater.check result remote=${update.versionName} available=${available?.versionName}")
-            if (available == null) {
-                updateStatus(if (update.minSdk > Build.VERSION.SDK_INT) "新版需要 Android API ${update.minSdk}，当前电视继续使用本版" else "已是最新版本 ${BuildConfig.VERSION_NAME}")
-                worker.execute { apk.delete() }
-            } else {
-                updateStatus("发现 ${update.versionName} · ${"%.1f".format(update.size/1048576.0)} MB\n${update.notes}")
-                if (manual || auto) download(manual)
-            }
-        }
+        work({ repository.latest() }) { update -> reconcile(update, manual) }
     }
-    private fun download(manual: Boolean) {
+    /** Keep a prepared APK only when it matches the remote latest; discard stale ones
+     *  on the next check, and do nothing when the installed/ready version is already latest. */
+    private fun reconcile(update: AppUpdate, manual: Boolean) {
+        val candidate = update.takeIf { it.newerThan(BuildConfig.VERSION_NAME, Build.VERSION.SDK_INT) }
+        available = candidate
+        val saved = readyName
+        Log.i("HongguoTV", "AppUpdater.check result remote=${update.versionName} available=${candidate?.versionName} ready=$saved")
+        if (candidate == null) {
+            ready = false
+            preferences.edit().remove("ready_name").apply()
+            updateStatus(if (update.minSdk > Build.VERSION.SDK_INT) "新版需要 Android API ${update.minSdk}，当前电视继续使用本版" else "已是最新版本 ${BuildConfig.VERSION_NAME}")
+            worker.execute { apk.delete() }
+            renderActions()
+            return
+        }
+        if (saved == candidate.versionName && apk.exists()) {
+            updateStatus("正在校验 ${candidate.versionName}…")
+            work({ validateApk(candidate) }) {
+                ready = true
+                updateStatus("${candidate.versionName} 已下载并校验\n点「版本与更新」可直接安装。")
+            }
+            return
+        }
+        if (saved != null || apk.exists()) {
+            Log.i("HongguoTV", "AppUpdater drop stale prepared apk saved=$saved remote=${candidate.versionName}")
+            preferences.edit().remove("ready_name").apply()
+            worker.execute { apk.delete() }
+        }
+        ready = false
+        updateStatus("发现 ${candidate.versionName} · ${"%.1f".format(candidate.size/1048576.0)} MB\n${candidate.notes}")
+        if (manual || auto) download() else renderActions()
+    }
+    private fun download() {
         val update = available ?: return
         if (busy || !active || !idle()) return
         updateStatus("正在下载 ${update.versionName}…")
@@ -185,8 +209,9 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
             repository.download(update, apk) { percent -> main.post { if (generation == ticket && active) updateStatus("正在下载 ${update.versionName} · $percent%") } }
             validateApk(update)
         }) {
-            ready = true; updateStatus("${update.versionName} 已下载并校验\n${update.notes}\n\n确认后由系统覆盖安装，保留本机记录。")
-            if (idle() && dialog == null && (manual || !deferred(update))) { promptedName = update.versionName; show(activity.currentFocus) }
+            ready = true
+            preferences.edit().putString("ready_name", update.versionName).apply()
+            updateStatus("${update.versionName} 已下载并校验\n点「版本与更新」可直接安装。")
         }
     }
     /** The download is already guarded byte-for-byte by the SHA-256 check in

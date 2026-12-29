@@ -226,11 +226,13 @@ class MainActivity: Activity() {
     private val themeCheck=object: Runnable {
         override fun run() {
             if(!foreground) return
-            val changed=refreshVisualTheme()
-            if(!changed || library.visualTheme!=ThemeCatalog.AUTO_KEY) return
-            main.removeCallbacks(this); main.postDelayed(this,600_000L)
+            refreshVisualTheme()
         }
     }
+    /** ThemeApplier 只持有弱引用，Activity 必须强引用订阅体，避免 GC 后自动换肤失效。 */
+    private val themeListener=ThemeApplier.Listener { refreshVisualTheme(force=true) }
+    /** 合并同一轮主题变化触发的多次页面重建（apply 广播 + 选择器回调）。 */
+    private var themeRebuildPending=false
     private val nav=mutableListOf<View>()
     /** 全局导航与「启动默认页」共用的唯一 tab 列表；顺序即 tab 下标。 */
     private val tabLabels=listOf("首页","短剧","漫剧","AI剧","搜索","随心看","排行榜","收藏","最近观看","我的预约","设置")
@@ -372,7 +374,7 @@ class MainActivity: Activity() {
         initPlaybackConfig(); stamp("playbackConfig")
         window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         library=Library(this); ThemeApplier.apply(library.visualTheme,library.dayTheme,library.nightTheme)
-        ThemeApplier.addListener { refreshVisualTheme() }
+        ThemeApplier.addListener(themeListener)
         artwork=ArtworkLoader(this); tvTools=TvTools(this); root=FrameLayout(this).apply { setBackgroundColor(bg) }; setContentView(root)
         window.decorView.setBackgroundColor(bg)
         tab=tabLabels.indexOf(library.startTabLabel).coerceAtLeast(0)
@@ -389,7 +391,9 @@ class MainActivity: Activity() {
         // Two-way sync: cloud-side changes (phone watch/favorite) must re-render the
         // local shelves; TV-side favorite toggles mirror to the account immediately.
         cloudAccount.onHistoryChanged={ refreshLibraryCards("",false); notifyNewlyOnline() }
-        updater=AppUpdater(this) { foreground && library.isLoaded && screen=="catalog" && !tvTools.showing && !cloudAccount.showing }
+        // Update I/O yields to playback/loading only; searching, browsing and detail pages
+        // keep downloading. playEpisode() interrupts the active download immediately.
+        updater=AppUpdater(this) { foreground && library.isLoaded && screen!="player" && !freeLookActive && player==null && !tvTools.showing && !cloudAccount.showing }
         connectivity=getSystemService(ConnectivityManager::class.java)
         runCatching { connectivity.registerDefaultNetworkCallback(networkCallback); networkRegistered=true }
         favoriteMonitor=FavoriteMonitor(library,repository) { refreshFavoriteLabels() }
@@ -1572,6 +1576,10 @@ class MainActivity: Activity() {
                 if(ai.size>10) { { switchTab(3) } } else null))
     }
     private fun refreshLibraryCards(changedId: String,removed: Boolean=false) {
+        // Account callbacks can arrive before the local library finishes loading;
+        // touching Library.state() here crashes startup (1.2.5). The loadLibrary()
+        // ready callback re-renders the catalog once the index is available.
+        if(!library.isLoaded) return
         if(screen!="catalog") return
         val home=homeScreen
         if(home!=null) { home.updateShelves(homeShelves(),requestFocus=true); home.refreshSelection(); return }
@@ -1824,7 +1832,8 @@ class MainActivity: Activity() {
         tvTools.choose("外观主题",options,anchor,{ index ->
             val chosen=ThemeCatalog.options[index]
             library.visualTheme=chosen.key
-            root.findViewWithTag<View>("visual-theme")?.requestFocus()
+            refreshVisualTheme(force=true)
+            root.findViewWithTag<View>("visual-theme")?.let { v -> v.post { v.requestFocus() } }
         })
     }
 
@@ -1834,6 +1843,7 @@ class MainActivity: Activity() {
         tvTools.choose(title,themes.map { it.label },anchor,{ index ->
             val chosen=themes[index]
             if(isDay) library.dayTheme=chosen.key else library.nightTheme=chosen.key
+            refreshVisualTheme(force=true)
             root.findViewWithTag<View>(tag)?.let { v -> v.post { v.requestFocus() } }
         })
     }
@@ -1856,17 +1866,29 @@ class MainActivity: Activity() {
         })
     }
 
-    /** 切换视觉主题并重建当前目录/设置页；播放中只更新窗口底色，不打断视频。 */
+    /** 切换视觉主题并重建当前目录/设置页；播放中只更新窗口底色，不打断视频。
+     *  ThemeApplier.apply 会先更新配色再广播订阅者，订阅者再次调用 apply 时 changed=false，
+     *  因此订阅入口传 force=true 才能真正触发重绘。 */
     private fun refreshVisualTheme(force: Boolean=false): Boolean {
         val changed=ThemeApplier.apply(library.visualTheme,library.dayTheme,library.nightTheme) || force
+        main.removeCallbacks(themeCheck)
+        if(foreground && library.visualTheme==ThemeCatalog.AUTO_KEY) main.postDelayed(themeCheck,600_000L)
         if(!changed) return false
         ThemeApplier.applyToWindow(this)
         if(::root.isInitialized) root.setBackgroundColor(TvStyle.background)
         freeLookView?.refreshTheme()
-        if(screen=="catalog") {
-            val focusedId=root.findFocus()?.id
-            showCatalog(load=false,focusNav=false,focusType=false)
-            if(focusedId!=null && focusedId!=View.NO_ID) root.findViewById<View>(focusedId)?.requestFocus()
+        if(screen=="catalog" && ::root.isInitialized && !themeRebuildPending) {
+            themeRebuildPending=true
+            main.post {
+                themeRebuildPending=false
+                if(screen!="catalog" || !::root.isInitialized) return@post
+                val focused=root.findFocus()
+                val focusedTag=focused?.tag as? String
+                val focusedId=focused?.id
+                showCatalog(load=false,focusNav=false,focusType=false)
+                if(focusedTag!=null) root.findViewWithTag<View>(focusedTag)?.requestFocus()
+                else if(focusedId!=null && focusedId!=View.NO_ID) root.findViewById<View>(focusedId)?.requestFocus()
+            }
         }
         return true
     }
@@ -3284,6 +3306,7 @@ class MainActivity: Activity() {
         closeTransport(pendingNextHttp); pendingNextHttp=null
         closeTransport(playbackHttp); playbackHttp=null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        updater.wake()
     }
     private fun returnToDetail() {
         sleepTimer.cancel(); sleepStopped=false; saveProgress(); library.flush(); invalidatePage(); releasePlayer()
