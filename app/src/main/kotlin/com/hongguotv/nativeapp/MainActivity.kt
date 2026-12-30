@@ -2633,7 +2633,9 @@ class MainActivity: Activity() {
             p.setPlaybackSpeed(library.playbackSpeed)
             val listener=object: Player.Listener {
                 // 预置时间线自动跨段时 mediaId 会变，不能用 mediaId 过滤掉下一段的播放事件。
-                private fun active()=player===p && generation==ticket
+                // 播放器事件绑定到 p 实例本身，playEpisode 每次都会先 removeListener 再 addListener；
+                // 自动跨段 syncTimelineEpisode 只取消预取、不递增 generation，避免事件被误作废。
+                private fun active()=player===p && playerListener===this
                 override fun onPlaybackStateChanged(state: Int) {
                     if(!active()) return
                     android.util.Log.i("HongguoTV","Player state=$state episode=${episodeIndex+1} playWhenReady=${p.playWhenReady} buffered=${p.bufferedPercentage}%")
@@ -2655,6 +2657,11 @@ class MainActivity: Activity() {
                 override fun onRenderedFirstFrame() {
                     if(active() && firstFrame) {
                         firstFrame=false
+                        // 首帧已渲染即视为可播可 seek，避免 STATE_READY 事件丢失时卡在「正在缓冲」。
+                        playbackReady=true
+                        if(p.duration>0) danmakuDuration=p.duration
+                        if(firstReady) { firstReady=false; readySince=android.os.SystemClock.elapsedRealtime() }
+                        if(hud.visibility==View.VISIBLE) updatePlaybackText()
                         maybePrefetch()
                         cancelFirstFrameWatchdog()
                         val sv=playerView?.videoSurfaceView
@@ -2781,7 +2788,11 @@ class MainActivity: Activity() {
         if(idx<0 || idx==episodeIndex) return
         episodeIndex=idx
         prefetchAttempts=0; prefetchAttemptAt=0; prevPrefetchAttempts=0; prevPrefetchAttemptAt=0
-        cancelPrefetch(); saveProgress(); library.flush(); invalidatePage()
+        // 跨段同步不能调用 invalidatePage()：递增 generation 会使当前 player 的 listener
+        // 全部被 active() 丢弃，导致 HUD 卡在「缓冲中」且 playbackReady 无法更新、左右键失效。
+        cancelPrefetch(); saveProgress(); library.flush()
+        playbackReady=true
+        if(readySince==0L) readySince=android.os.SystemClock.elapsedRealtime()
         if(::playbackTitle.isInitialized) playbackTitle.text="${data.series.title}  ·  第 ${episodeIndex+1} 集"
         if(::hud.isInitialized && hud.visibility==View.VISIBLE) updatePlaybackText()
         danmakuOverlay?.bridgeToNextEpisode(); startDanmakuFetch(); syncMediaSession()
@@ -2980,8 +2991,16 @@ class MainActivity: Activity() {
         if(!playbackReady) { playbackText.text=(if(!requestedAutoplay) "准备后保持暂停 · " else "")+if(video==null) "正在获取播放地址…" else "正在缓冲…"; return }
         val p=player ?: return
         val duration=p.duration.coerceAtLeast(0); val position=pendingSeek ?: p.currentPosition
-        val state=when { p.playbackState==Player.STATE_BUFFERING -> "缓冲中"; p.playbackState==Player.STATE_ENDED -> "本集已结束"; !p.playWhenReady -> "已暂停"; else -> "正在播放" }
-        playbackText.text="$state  ·  ${formatTime(position)} / ${formatTime(duration)}  ·  $quality  ·  ${PlaybackSpeed.label(p.playbackParameters.speed)}"+(if(sleepTimer.active) "  ·  定时 ${sleepTimer.label()}" else "")
+        // 有缓冲数据且画面在推进时的短暂 BUFFERING 不该显示「缓冲中」，
+        // 只有播放被真正卡住（无可用缓冲）才提示缓冲。
+        val buffering=p.playbackState==Player.STATE_BUFFERING && p.bufferedPosition<=p.currentPosition
+        val label=when {
+            p.playbackState==Player.STATE_ENDED -> "本集已结束"
+            !p.playWhenReady -> "已暂停"
+            buffering -> "缓冲中"
+            else -> "正在播放"
+        }
+        playbackText.text="$label  ·  ${formatTime(position)} / ${formatTime(duration)}  ·  $quality  ·  ${PlaybackSpeed.label(p.playbackParameters.speed)}"+(if(sleepTimer.active) "  ·  定时 ${sleepTimer.label()}" else "")
         progressBar.progress=if(duration>0) (position*1000/duration).toInt().coerceIn(0,1000) else 0
     }
     private fun requestPlayback(play: Boolean) {
@@ -2996,7 +3015,7 @@ class MainActivity: Activity() {
     }
     private fun togglePlayback()=requestPlayback(!(if(playbackReady) player?.playWhenReady ?: requestedAutoplay else requestedAutoplay))
     private fun seekTo(position: Long) {
-        val p=player ?: return; if(!playbackReady || p.duration<=0) return
+        val p=player ?: return; if(p.duration<=0) return
         main.removeCallbacks(seekRunnable); pendingSeek=null
         p.seekTo(position.coerceIn(0,(p.duration-500).coerceAtLeast(0))); updatePlaybackText(); syncMediaSession(); showHud()
     }
@@ -3046,7 +3065,7 @@ class MainActivity: Activity() {
         })
     }
     private fun seek(direction: Int,repeat: Int) {
-        val p=player ?: return; if(!playbackReady) return
+        val p=player ?: return
         val duration=p.duration; if(duration<=0) return
         val step=if(repeat>4) 30000 else 10000
         pendingSeek=((pendingSeek ?: p.currentPosition)+direction*step).coerceIn(0,(duration-500).coerceAtLeast(0))
