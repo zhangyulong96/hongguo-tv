@@ -42,6 +42,9 @@ class MainActivity: Activity() {
     private var prefetchHttp: okhttp3.OkHttpClient?=null
     private var playbackHttp: okhttp3.OkHttpClient?=null
     private val preparedNext=PreparedSlot<RemoteVideo>({ android.os.SystemClock.elapsedRealtime() })
+    /** 已挂进 timeline 第二段的预取流：手动切到下一集时认领复用，避免重复取流。 */
+    private data class TimelineNext(val key: String,val video: RemoteVideo)
+    private var timelineNextVideo: TimelineNext?=null
     private inner class PreparedStream(val video: RemoteVideo,val http: okhttp3.OkHttpClient): java.io.Closeable {
         override fun close() { video.close(); closeTransport(http) }
     }
@@ -2489,8 +2492,11 @@ class MainActivity: Activity() {
         // 播完自动无缝跨段，不做任何运行时 timeline 修改。
         val timelineReady=false
         if(externalStream!=null && (position!=0L || recovering)) externalStream.close()
-        val prefetched=if(position==0L && !recovering) externalStream?.video ?: preparedNext.take(nextKey) ?: pendingNextVideo?.takeIf { timeline.appendKey==nextKey }.also { if(it!=null) pendingNextVideo=null } else null
-        val claimedHttp=if(prefetched!=null) externalStream?.http ?: (prefetchHttp ?: pendingNextHttp.also { pendingNextHttp=null }) else null
+        val prefetched=if(position==0L && !recovering) externalStream?.video ?: preparedNext.take(nextKey)
+            ?: pendingNextVideo?.takeIf { timeline.appendKey==nextKey }.also { if(it!=null) pendingNextVideo=null }
+            ?: timelineNextVideo?.takeIf { it.key==nextKey }?.video.also { if(it!=null) timelineNextVideo=null } else null
+        // 命中预取时把预取连接的所有权转给本次播放，避免随后的 cancelPrefetch 关掉它。
+        val claimedHttp=if(prefetched!=null) externalStream?.http ?: (prefetchHttp.also { prefetchHttp=null } ?: pendingNextHttp.also { pendingNextHttp=null }) else null
         saveProgress(); library.flush(); invalidatePage(); favoriteMonitor.stop(); releaseCatalogViews(keepNav=freeLookActive)
         if(reuse) {
             cancelRecovery(); cancelFirstFrameWatchdog(); cancelPrefetch(); tvTools.close()
@@ -2733,6 +2739,7 @@ class MainActivity: Activity() {
     private fun cancelPrefetch() {
         prefetchScope?.cancel(); prefetchScope=null
         preparedNext.clear(); prefetchJob?.cancel(true); prefetchJob=null
+        timelineNextVideo=null
         closeTransport(prefetchHttp); prefetchHttp=null; prefetchedFor=""
     }
     // 自动跨段后以当前 mediaItem 的集 ID 为准同步 episodeIndex 与界面集数，
@@ -2795,6 +2802,7 @@ class MainActivity: Activity() {
         }
         timeline.tryAppend(p,key,currentId,nextId) {
             val detached=preparedNext.detach(key) ?: return@tryAppend null
+            timelineNextVideo=TimelineNext(key,detached)
             ProgressiveMediaSource.Factory { VideoDataSource(detached,refreshUrl) }
                 .createMediaSource(MediaItem.Builder().setMediaId(nextId).setUri("hongguotv://episode/$nextId").setMimeType(MimeTypes.VIDEO_MP4).build())
         }
@@ -2807,7 +2815,7 @@ class MainActivity: Activity() {
         val ahead=data.episodes.drop(episodeIndex+2).take(2)
         if(preparedNext.isFresh(key) || prefetchJob?.isDone==false) return
         val now=android.os.SystemClock.elapsedRealtime()
-        if(readySince==0L || now-readySince<1500 || p.bufferedPosition-p.currentPosition<5000) return
+        if(readySince==0L || now-readySince<800 || p.bufferedPosition-p.currentPosition<3000) return
         if(prefetchAttempts>=3 || (prefetchAttempts>0 && now-prefetchAttemptAt<15_000) || connectivity.isActiveNetworkMetered || !networkAvailable()) return
         cancelPrefetch(); prefetchedFor=key; prefetchAttemptAt=now; prefetchAttempts++
         val ticket=preparedNext.begin(key)
