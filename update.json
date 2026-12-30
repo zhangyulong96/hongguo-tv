@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10212,
-  "versionName": "1.2.12",
+  "versionCode": 10213,
+  "versionName": "1.2.13",
   "minSdk": 24,
-  "tag": "kotlin-v1.2.12",
-  "sourceCommit": "145a38b7547bb4a7f30fb87415c9af5233e3697f",
+  "tag": "kotlin-v1.2.13",
+  "sourceCommit": "7ac9eeaee1816b6f06156371e0bb1f3893f3e8df",
   "apk": {
-    "name": "hongguotv-kotlin-1.2.12-android7.apk",
-    "size": 3052254,
-    "sha256": "9cdcc50b7876c2b8eaf5e7f321f77b7420fc20939a3b7309f78cb1cffa52301f"
+    "name": "hongguotv-kotlin-1.2.13-android7.apk",
+    "size": 3053429,
+    "sha256": "a77b9b175060585cf3c35ea070e05cf506af7e68bf184e12a7a7424c93d3bdd5"
   },
-  "notes": "修复跨集分辨率微差导致解码器重建与切集偶发单帧黑屏"
+  "notes": "上下切集双向预热与已播流复用，上下键响应约 200ms；修复菜单面板态按上键不切集"
 }
