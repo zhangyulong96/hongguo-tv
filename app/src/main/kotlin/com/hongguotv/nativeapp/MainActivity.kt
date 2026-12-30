@@ -42,6 +42,13 @@ class MainActivity: Activity() {
     private var prefetchHttp: okhttp3.OkHttpClient?=null
     private var playbackHttp: okhttp3.OkHttpClient?=null
     private val preparedNext=PreparedSlot<RemoteVideo>({ android.os.SystemClock.elapsedRealtime() })
+    /** 上一集预取槽：按 ↑ 回退到未看过的集时也直接复用，不再重新取流。 */
+    private val preparedPrev=PreparedSlot<RemoteVideo>({ android.os.SystemClock.elapsedRealtime() })
+    private var prevPrefetchJob: java.util.concurrent.Future<*>?=null
+    private var prevPrefetchScope: RequestScope?=null
+    private var prevPrefetchHttp: okhttp3.OkHttpClient?=null
+    /** 刚播过的集短缓存：按 ↑ 回到刚看过的集直接命中已预热的流。 */
+    private val recentStreams=PreparedSlots<RemoteVideo>({ android.os.SystemClock.elapsedRealtime() },max=4,ttl=90_000)
     /** 已挂进 timeline 第二段的预取流：手动切到下一集时认领复用，避免重复取流。 */
     private data class TimelineNext(val key: String,val video: RemoteVideo)
     private var timelineNextVideo: TimelineNext?=null
@@ -147,6 +154,8 @@ class MainActivity: Activity() {
     private var gridLoadingRow: TextView?=null
     private var prefetchAttemptAt=0L
     private var prefetchAttempts=0
+    private var prevPrefetchAttemptAt=0L
+    private var prevPrefetchAttempts=0
     private var homeScreen: HomeScreen?=null
     private var selectionPreview: SeriesPreview?=null
     private var homeFromCache=false
@@ -2492,11 +2501,23 @@ class MainActivity: Activity() {
         // 播完自动无缝跨段，不做任何运行时 timeline 修改。
         val timelineReady=false
         if(externalStream!=null && (position!=0L || recovering)) externalStream.close()
-        val prefetched=if(position==0L && !recovering) externalStream?.video ?: preparedNext.take(nextKey)
-            ?: pendingNextVideo?.takeIf { timeline.appendKey==nextKey }.also { if(it!=null) pendingNextVideo=null }
-            ?: timelineNextVideo?.takeIf { it.key==nextKey }?.video.also { if(it!=null) timelineNextVideo=null } else null
-        // 命中预取时把预取连接的所有权转给本次播放，避免随后的 cancelPrefetch 关掉它。
-        val claimedHttp=if(prefetched!=null) externalStream?.http ?: (prefetchHttp.also { prefetchHttp=null } ?: pendingNextHttp.also { pendingNextHttp=null }) else null
+        var prefetched: RemoteVideo?=null
+        var claimedHttp: okhttp3.OkHttpClient?=null
+        // 命中预取/缓存时把对应连接的所有权转给本次播放，避免随后的 cancelPrefetch 关掉它。
+        if(position==0L && !recovering) {
+            val external=externalStream
+            if(external!=null) { prefetched=external.video; claimedHttp=external.http }
+            else {
+                val nextSlot=preparedNext.take(nextKey)
+                if(nextSlot!=null) { prefetched=nextSlot; claimedHttp=prefetchHttp.also { prefetchHttp=null } }
+                else {
+                    pendingNextVideo?.takeIf { timeline.appendKey==nextKey }?.let { prefetched=it; pendingNextVideo=null; claimedHttp=pendingNextHttp.also { pendingNextHttp=null } }
+                        ?: timelineNextVideo?.takeIf { it.key==nextKey }?.let { prefetched=it.video; timelineNextVideo=null; claimedHttp=prefetchHttp.also { prefetchHttp=null } }
+                        ?: recentStreams.take(nextKey)?.let { prefetched=it }
+                        ?: preparedPrev.take(nextKey)?.let { prefetched=it; claimedHttp=prevPrefetchHttp.also { prevPrefetchHttp=null } }
+                }
+            }
+        }
         saveProgress(); library.flush(); invalidatePage(); favoriteMonitor.stop(); releaseCatalogViews(keepNav=freeLookActive)
         if(reuse) {
             cancelRecovery(); cancelFirstFrameWatchdog(); cancelPrefetch(); tvTools.close()
@@ -2505,7 +2526,12 @@ class MainActivity: Activity() {
             // 不 stop/clearMediaItems：复用同一个 ExoPlayer + SurfaceView，
             // PlayerView.setKeepContentOnPlayerReset(true) 会保留上一帧直到新集首帧，
             // 既无黑屏也无同步抓帧造成的卡顿。
-            video?.close(); video=null; closeTransport(playbackHttp); playbackHttp=null
+            val leftVideo=video; video=null
+            if(leftVideo!=null) {
+                val leftKey="${data.episodes[episodeIndex]}:${library.maxQuality}"
+                if(position==0L && !recovering && !playError) recentStreams.put(leftKey,leftVideo) else leftVideo.close()
+            }
+            closeTransport(playbackHttp); playbackHttp=null
             main.removeCallbacks(hideHud); main.removeCallbacks(seekRunnable); pendingSeek=null
         } else releasePlayer()
         artwork.cancelPage(clearMemory=true)
@@ -2526,7 +2552,7 @@ class MainActivity: Activity() {
         if(!autoDowngrade) autoDowngrades=0
         attemptedQuality=0; currentTrack=null; currentTier=null; currentTiers=emptyList()
         player?.playWhenReady=requestedAutoplay
-        prefetchAttempts=0; prefetchAttemptAt=0
+        prefetchAttempts=0; prefetchAttemptAt=0; prevPrefetchAttempts=0; prevPrefetchAttemptAt=0
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if(!reuse) {
             val host=if(freeLookActive) freeLookView?.stage else null
@@ -2741,6 +2767,9 @@ class MainActivity: Activity() {
         preparedNext.clear(); prefetchJob?.cancel(true); prefetchJob=null
         timelineNextVideo=null
         closeTransport(prefetchHttp); prefetchHttp=null; prefetchedFor=""
+        prevPrefetchScope?.cancel(); prevPrefetchScope=null
+        preparedPrev.clear(); prevPrefetchJob?.cancel(true); prevPrefetchJob=null
+        closeTransport(prevPrefetchHttp); prevPrefetchHttp=null
     }
     // 自动跨段后以当前 mediaItem 的集 ID 为准同步 episodeIndex 与界面集数，
     // 不依赖 discontinuity reason，防止集数滞后导致后续窗口追加被媒体 ID 校验拒绝而断链。
@@ -2751,7 +2780,7 @@ class MainActivity: Activity() {
         val idx=data.episodes.indexOf(mediaId.toString())
         if(idx<0 || idx==episodeIndex) return
         episodeIndex=idx
-        prefetchAttempts=0; prefetchAttemptAt=0
+        prefetchAttempts=0; prefetchAttemptAt=0; prevPrefetchAttempts=0; prevPrefetchAttemptAt=0
         cancelPrefetch(); saveProgress(); library.flush(); invalidatePage()
         if(::playbackTitle.isInitialized) playbackTitle.text="${data.series.title}  ·  第 ${episodeIndex+1} 集"
         if(::hud.isInitialized && hud.visibility==View.VISIBLE) updatePlaybackText()
@@ -2809,14 +2838,14 @@ class MainActivity: Activity() {
     }
     private fun maybePrefetch() {
         val p=player ?: return; val data=detail ?: return
-        if(!foreground || !p.isPlaying || playError || sleepStopped || episodeIndex>=data.episodes.lastIndex) return
-        if(timeline.size>=2 && timeline.appendKey!="") return
+        if(!foreground || !p.isPlaying || playError || sleepStopped || episodeIndex>=data.episodes.lastIndex) { maybePrefetchPrev(); return }
+        if(timeline.size>=2 && timeline.appendKey!="") { maybePrefetchPrev(); return }
         val id=data.episodes[episodeIndex+1]; val quality=library.maxQuality; val key="$id:$quality"; val type=data.contentType
         val ahead=data.episodes.drop(episodeIndex+2).take(2)
-        if(preparedNext.isFresh(key) || prefetchJob?.isDone==false) return
+        if(preparedNext.isFresh(key) || prefetchJob?.isDone==false) { maybePrefetchPrev(); return }
         val now=android.os.SystemClock.elapsedRealtime()
-        if(readySince==0L || now-readySince<800 || p.bufferedPosition-p.currentPosition<3000) return
-        if(prefetchAttempts>=3 || (prefetchAttempts>0 && now-prefetchAttemptAt<15_000) || connectivity.isActiveNetworkMetered || !networkAvailable()) return
+        if(readySince==0L || now-readySince<800 || p.bufferedPosition-p.currentPosition<3000) { maybePrefetchPrev(); return }
+        if(prefetchAttempts>=3 || (prefetchAttempts>0 && now-prefetchAttemptAt<15_000) || connectivity.isActiveNetworkMetered || !networkAvailable()) { maybePrefetchPrev(); return }
         cancelPrefetch(); prefetchedFor=key; prefetchAttemptAt=now; prefetchAttempts++
         val ticket=preparedNext.begin(key)
         // Tight speculative budget (upstream 0.1.26 caps background reads at 2s):
@@ -2838,9 +2867,34 @@ class MainActivity: Activity() {
                 }
                 if(preparedNext.complete(ticket,key,prepared)) {
                     android.util.Log.i("HongguoTV","Next episode ready for reuse")
-                    main.post { appendPrefetchedToTimeline(key) }
+                    main.post { appendPrefetchedToTimeline(key); maybePrefetchPrev() }
                 } else android.util.Log.i("HongguoTV","Next episode prepared near end")
             } catch(e: Exception) { remote?.close(); android.util.Log.i("HongguoTV","Next episode prefetch failed ${e.javaClass.simpleName}") }
+        }
+    }
+    private fun maybePrefetchPrev() {
+        val p=player ?: return; val data=detail ?: return
+        if(!foreground || !p.isPlaying || playError || sleepStopped || episodeIndex<=0) return
+        if(prefetchJob?.isDone==false) return
+        val id=data.episodes[episodeIndex-1]; val quality=library.maxQuality; val key="$id:$quality"; val type=data.contentType
+        if(preparedPrev.isFresh(key) || recentStreams.has(key) || prevPrefetchJob?.isDone==false) return
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(readySince==0L || now-readySince<800 || p.bufferedPosition-p.currentPosition<3000) return
+        if(prevPrefetchAttempts>=3 || (prevPrefetchAttempts>0 && now-prevPrefetchAttemptAt<15_000) || connectivity.isActiveNetworkMetered || !networkAvailable()) return
+        prevPrefetchAttemptAt=now; prevPrefetchAttempts++
+        val ticket=preparedPrev.begin(key)
+        val http=okhttp3.OkHttpClient.Builder().connectTimeout(4,java.util.concurrent.TimeUnit.SECONDS).readTimeout(4,java.util.concurrent.TimeUnit.SECONDS).callTimeout(8,java.util.concurrent.TimeUnit.SECONDS).build()
+        val source=ContentRepository(http); prevPrefetchHttp=http
+        val scope=RequestScope(); prevPrefetchScope=scope
+        prevPrefetchJob=prefetchWorker.submit {
+            var remote: RemoteVideo?=null
+            try {
+                val prepared=scope.run {
+                    RemoteVideo(http,source.stream(id,quality,type,emptyList(),speculative=true)).also { remote=it; it.warm() }
+                }
+                if(preparedPrev.complete(ticket,key,prepared)) android.util.Log.i("HongguoTV","Previous episode ready for reuse")
+                else android.util.Log.i("HongguoTV","Previous episode prepared near end")
+            } catch(e: Exception) { remote?.close(); android.util.Log.i("HongguoTV","Previous episode prefetch failed ${e.javaClass.simpleName}") }
         }
     }
     private fun networkAvailable(): Boolean = connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)==true
@@ -3335,6 +3389,7 @@ class MainActivity: Activity() {
         (playerView?.parent as? android.view.ViewGroup)?.removeView(playerView)
         (danmakuOverlay?.parent as? android.view.ViewGroup)?.removeView(danmakuOverlay)
         video?.close(); video=null; playerView?.player=null; playerView=null; stopDanmakuFetch(); danmakuOverlay?.shutdown(); danmakuOverlay=null; player?.release(); player=null; playbackReady=false; transportPlay=null; sleepButton=null
+        recentStreams.clear()
         endedHandled=false
         timeline.clear()
         pendingNextVideo?.close(); pendingNextVideo=null
@@ -3499,6 +3554,13 @@ class MainActivity: Activity() {
                     }
                     return true
                 }
+            }
+            // 播放面板的操作按钮是一行横向排列，上下键在面板内无需焦点导航；
+            // 误按菜单后面板不会自动收起，此时按 ↑ 只移动焦点会表现为「没反应」，
+            // 因此面板态（播放失败面板除外）上下键直接收起面板并切集。
+            if(panel && !playError && !freeLookActive && event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0 &&
+                (key==KeyEvent.KEYCODE_DPAD_UP || key==KeyEvent.KEYCODE_DPAD_DOWN)) {
+                hidePanel(); skipEpisode(if(key==KeyEvent.KEYCODE_DPAD_UP) -1 else 1); return true
             }
         }
         return super.dispatchKeyEvent(event)
