@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "packageName": "com.hongguotv.nativeapp",
-  "versionCode": 10213,
-  "versionName": "1.2.13",
+  "versionCode": 10214,
+  "versionName": "1.2.14",
   "minSdk": 24,
-  "tag": "kotlin-v1.2.13",
+  "tag": "kotlin-v1.2.14",
   "sourceCommit": "7ac9eeaee1816b6f06156371e0bb1f3893f3e8df",
   "apk": {
-    "name": "hongguotv-kotlin-1.2.13-android7.apk",
-    "size": 3053429,
-    "sha256": "a77b9b175060585cf3c35ea070e05cf506af7e68bf184e12a7a7424c93d3bdd5"
+    "name": "hongguotv-kotlin-1.2.14-android7.apk",
+    "size": 3053576,
+    "sha256": "862e4937d5d37621dbcd3c5c4575f4197d5a5fd1d1b839cc466bd2faaff98077"
   },
-  "notes": "上下切集双向预热与已播流复用，上下键响应约 200ms；修复菜单面板态按上键不切集"
+  "notes": "修复自动跨段后HUD停在缓冲中且左右键无法调进度"
 }
